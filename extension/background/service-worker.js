@@ -10,6 +10,12 @@ import { resolveCanonicalMovie, resolveCanonicalShow } from "../core/dedup.js";
 import { fetchShowById, searchTvMazeForUi } from "../core/tvmaze.js";
 import { fetchMovieById, searchMoviesForUi } from "../core/movie-api.js";
 import {
+  UPDATE_CACHE_TTL_MS,
+  fetchLatestRelease,
+  isUpdateAvailable,
+  normalizeVersion
+} from "../core/updater.js";
+import {
   advanceToNextEpisode,
   applyEpisodeVisit,
   applyMovieVisit,
@@ -45,6 +51,55 @@ import {
 const CONTENT_SCRIPT_ID = "epmark-site-tracker";
 const MENU_OPEN_SIDEPANEL = "epmark-open-sidepanel";
 const MENU_ADD_SITE = "epmark-add-site";
+
+let updateCheckInFlight = false;
+
+function buildUpdatePayload(cachedInfo) {
+  const currentVersion = normalizeVersion(chrome.runtime.getManifest()?.version || "0.0.0");
+  if (!cachedInfo?.latestVersion) {
+    return {
+      currentVersion,
+      latestVersion: "",
+      tagName: "",
+      releaseName: "",
+      releaseUrl: "",
+      downloadUrl: "",
+      checkedAt: 0,
+      hasUpdate: false
+    };
+  }
+  return {
+    ...cachedInfo,
+    currentVersion,
+    hasUpdate: isUpdateAvailable(currentVersion, cachedInfo.latestVersion)
+  };
+}
+
+async function checkForUpdates({ force = false } = {}) {
+  const state = await getState();
+  const cached = state.updateInfo;
+  const now = Date.now();
+  const isFresh = cached?.checkedAt && now - cached.checkedAt < UPDATE_CACHE_TTL_MS;
+
+  if (!force && isFresh) {
+    return buildUpdatePayload(cached);
+  }
+  if (updateCheckInFlight && !force) {
+    return buildUpdatePayload(cached);
+  }
+
+  updateCheckInFlight = true;
+  try {
+    const latest = await fetchLatestRelease({ now });
+    await saveStatePatch({ updateInfo: latest });
+    return buildUpdatePayload(latest);
+  } catch (err) {
+    if (force) throw err;
+    return buildUpdatePayload(cached);
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
 
 function formatBadgeText(season, episode) {
   const combined = `S${season}B${episode}`;
@@ -563,6 +618,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               return { ...site, hasPermission };
             })
           );
+          const updateStatus = buildUpdatePayload(state.updateInfo);
+          const isUpdateCacheStale =
+            !state.updateInfo?.checkedAt ||
+            Date.now() - state.updateInfo.checkedAt >= UPDATE_CACHE_TTL_MS;
+          if (isUpdateCacheStale && !updateCheckInFlight) {
+            // Non-blocking background refresh; storage.onChanged notifies UI when done
+            (async () => {
+              try {
+                await checkForUpdates({ force: false });
+              } catch {
+                // Ignore offline errors
+              }
+            })();
+          }
           sendResponse({
             ok: true,
             state: {
@@ -573,10 +642,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               chatRelays: state.chatRelays,
               mutedPubkeys: state.mutedPubkeys,
               blockedUsers: state.blockedUsers,
+              updateStatus,
               settings: state.settings
             },
             activeTab
           });
+          return;
+        }
+
+        case "CHECK_FOR_UPDATES": {
+          const updateStatus = await checkForUpdates({ force: Boolean(message.force) });
+          sendResponse({ ok: true, updateStatus });
           return;
         }
 

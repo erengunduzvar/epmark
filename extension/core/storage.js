@@ -29,6 +29,7 @@ export const DEFAULT_STATE = {
   mutedPubkeys: [],
   blockedUsers: {},
   chatCache: {},
+  updateInfo: null,
   settings: { ...DEFAULT_SETTINGS }
 };
 
@@ -71,6 +72,7 @@ export async function getState() {
     mutedPubkeys: Array.isArray(raw.mutedPubkeys) ? raw.mutedPubkeys : [],
     blockedUsers: raw.blockedUsers && typeof raw.blockedUsers === "object" ? raw.blockedUsers : {},
     chatCache: raw.chatCache && typeof raw.chatCache === "object" ? raw.chatCache : {},
+    updateInfo: raw.updateInfo && typeof raw.updateInfo === "object" ? raw.updateInfo : null,
     settings: { ...DEFAULT_SETTINGS, ...(raw.settings || {}) }
   };
 }
