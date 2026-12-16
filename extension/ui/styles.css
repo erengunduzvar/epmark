@@ -298,8 +298,8 @@ button {
 /* Tab bar — quiet editorial tabs, tabular count without pill bloat */
 .tablist {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 0 var(--space-sm);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 0 var(--space-xs);
   background-color: var(--color-paper);
   border-bottom: var(--rule-hair) solid var(--color-rule);
   flex: 0 0 auto;

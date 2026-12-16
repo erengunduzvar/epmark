@@ -13,6 +13,7 @@ export class ChatController {
   constructor({
     sendMsg,
     getShows,
+    getMovies = () => ({}),
     getActiveTab,
     getSettings = () => ({}),
     getBlockedUsers = () => ({ mutedPubkeys: [], blockedUsers: {} }),
@@ -22,6 +23,7 @@ export class ChatController {
   }) {
     this.sendMsg = sendMsg;
     this.getShows = getShows;
+    this.getMovies = getMovies;
     this.getActiveTab = getActiveTab;
     this.getSettings = getSettings;
     this.getBlockedUsers = getBlockedUsers;
@@ -54,29 +56,58 @@ export class ChatController {
 
   pickDefaultTarget() {
     const shows = this.getShows();
+    const movies = this.getMovies();
     const activeTab = this.getActiveTab();
     const det = activeTab?.detection;
+
+    if (det?.detected && det.mediaType === "movie" && det.canonicalId && movies[det.canonicalId]) {
+      return {
+        canonicalId: det.canonicalId,
+        showTitle: movies[det.canonicalId].title,
+        season: 1,
+        episode: 1,
+        isMovie: true
+      };
+    }
 
     if (det?.detected && det.canonicalId && shows[det.canonicalId]) {
       return {
         canonicalId: det.canonicalId,
         showTitle: shows[det.canonicalId].title,
         season: det.season,
-        episode: det.episode
+        episode: det.episode,
+        isMovie: false
       };
     }
 
-    const sorted = Object.values(shows || {}).sort(
+    const sortedShows = Object.values(shows || {}).sort(
       (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
     );
-    if (sorted.length > 0) {
-      const top = sorted[0];
-      const cur = top.currentEpisode || { season: 1, episode: 1 };
+    const sortedMovies = Object.values(movies || {}).sort(
+      (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
+    );
+
+    const topShow = sortedShows[0] || null;
+    const topMovie = sortedMovies[0] || null;
+
+    if (topMovie && (!topShow || (topMovie.lastWatchedAt || 0) > (topShow.lastWatchedAt || 0))) {
       return {
-        canonicalId: top.canonicalId,
-        showTitle: top.title,
+        canonicalId: topMovie.canonicalId,
+        showTitle: topMovie.title,
+        season: 1,
+        episode: 1,
+        isMovie: true
+      };
+    }
+
+    if (topShow) {
+      const cur = topShow.currentEpisode || { season: 1, episode: 1 };
+      return {
+        canonicalId: topShow.canonicalId,
+        showTitle: topShow.title,
         season: cur.season,
-        episode: cur.episode
+        episode: cur.episode,
+        isMovie: false
       };
     }
 
@@ -461,7 +492,11 @@ export class ChatController {
     }
 
     const showsMap = this.getShows();
+    const moviesMap = this.getMovies();
     const showsList = Object.values(showsMap || {}).sort(
+      (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
+    );
+    const moviesList = Object.values(moviesMap || {}).sort(
       (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
     );
 
@@ -469,15 +504,15 @@ export class ChatController {
       this.target = this.pickDefaultTarget();
     }
 
-    if (showsList.length === 0 || !this.target) {
+    if ((showsList.length === 0 && moviesList.length === 0) || !this.target) {
       return h(
         "div",
         { className: "empty-state" },
-        h("h2", { className: "empty-title" }, "Sohbet i\u00e7in \u00f6nce bir b\u00f6l\u00fcm a\u00e7\u0131n"),
+        h("h2", { className: "empty-title" }, "Sohbet i\u00e7in \u00f6nce bir i\u00e7erik a\u00e7\u0131n"),
         h(
           "p",
           { className: "empty-text" },
-          "Takip etti\u011finiz herhangi bir sitede bir dizi b\u00f6l\u00fcm\u00fc a\u00e7t\u0131\u011f\u0131n\u0131zda o b\u00f6l\u00fcm\u00fcn merkeziyetsiz sohbet odas\u0131 otomatik haz\u0131rlan\u0131r."
+          "Takip etti\u011finiz herhangi bir sitede bir dizi b\u00f6l\u00fcm\u00fc veya film a\u00e7t\u0131\u011f\u0131n\u0131zda merkeziyetsiz sohbet odas\u0131 otomatik haz\u0131rlan\u0131r."
         )
       );
     }
@@ -491,23 +526,40 @@ export class ChatController {
       }
     })();
 
-    const activeShow = showsMap[this.target.canonicalId] || showsList[0];
-    const epOptions = this.getEpisodeOptionsForShow(activeShow);
+    const isMovieTarget = Boolean(this.target.isMovie && moviesMap[this.target.canonicalId]);
+    const activeShow = !isMovieTarget ? showsMap[this.target.canonicalId] || showsList[0] || null : null;
+    const epOptions = activeShow ? this.getEpisodeOptionsForShow(activeShow) : [];
 
     const showSelect = h(
       "select",
       {
         className: "select chat-select-show",
-        "aria-label": "Sohbet dizisi se\u00e7",
+        "aria-label": "Sohbet dizisi veya filmi se\u00e7",
         onChange: (e) => {
-          const nextShow = showsMap[e.target.value];
+          const val = e.target.value;
+          if (val.startsWith("movie:")) {
+            const cid = val.slice(6);
+            const nextMovie = moviesMap[cid];
+            if (!nextMovie) return;
+            this.target = {
+              canonicalId: nextMovie.canonicalId,
+              showTitle: nextMovie.title,
+              season: 1,
+              episode: 1,
+              isMovie: true
+            };
+            rerenderShell();
+            return;
+          }
+          const nextShow = showsMap[val];
           if (!nextShow) return;
           const cur = nextShow.currentEpisode || { season: 1, episode: 1 };
           this.target = {
             canonicalId: nextShow.canonicalId,
             showTitle: nextShow.title,
             season: cur.season,
-            episode: cur.episode
+            episode: cur.episode,
+            isMovie: false
           };
           rerenderShell();
         }
@@ -517,40 +569,54 @@ export class ChatController {
           "option",
           {
             value: s.canonicalId,
-            selected: s.canonicalId === activeShow.canonicalId
+            selected: !isMovieTarget && activeShow && s.canonicalId === activeShow.canonicalId
           },
           s.title
+        )
+      ),
+      ...moviesList.map((m) =>
+        h(
+          "option",
+          {
+            value: `movie:${m.canonicalId}`,
+            selected: isMovieTarget && m.canonicalId === this.target.canonicalId
+          },
+          `[Film] ${m.title}`
         )
       )
     );
 
     const currentEpVal = `${this.target.season}:${this.target.episode}`;
-    const epSelect = h(
-      "select",
-      {
-        className: "select chat-select-ep",
-        "aria-label": "Sohbet b\u00f6l\u00fcm\u00fc se\u00e7",
-        onChange: (e) => {
-          const [s, ep] = e.target.value.split(":").map(Number);
-          this.target = {
-            canonicalId: activeShow.canonicalId,
-            showTitle: activeShow.title,
-            season: s,
-            episode: ep
-          };
-          rerenderShell();
-        }
-      },
-      ...epOptions.map((o) => {
-        const val = `${o.season}:${o.episode}`;
-        const code = formatEpisodeCode(o.season, o.episode);
-        return h(
-          "option",
-          { value: val, selected: val === currentEpVal },
-          o.name ? `${code} \u2014 ${o.name}` : code
+    const epSelect = isMovieTarget
+      ? h("span", { className: "badge badge-neutral", style: "align-self:center;padding:6px 10px;" }, "Film Odas\u0131")
+      : h(
+          "select",
+          {
+            className: "select chat-select-ep",
+            "aria-label": "Sohbet b\u00f6l\u00fcm\u00fc se\u00e7",
+            onChange: (e) => {
+              if (!activeShow) return;
+              const [s, ep] = e.target.value.split(":").map(Number);
+              this.target = {
+                canonicalId: activeShow.canonicalId,
+                showTitle: activeShow.title,
+                season: s,
+                episode: ep,
+                isMovie: false
+              };
+              rerenderShell();
+            }
+          },
+          ...epOptions.map((o) => {
+            const val = `${o.season}:${o.episode}`;
+            const code = formatEpisodeCode(o.season, o.episode);
+            return h(
+              "option",
+              { value: val, selected: val === currentEpVal },
+              o.name ? `${code} \u2014 ${o.name}` : code
+            );
+          })
         );
-      })
-    );
 
     // Identity bar (nickname + short cryptographic pubkey)
     const pubShort = this.identity?.pubkey ? `#${this.identity.pubkey.slice(0, 8)}` : "";

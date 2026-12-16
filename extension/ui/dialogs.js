@@ -59,7 +59,8 @@ function mountDialog(id, titleText, bodyContent) {
   return dialog;
 }
 
-export function openConfirmDeleteDialog(showTitle) {
+export function openConfirmDeleteDialog(itemTitle, kind = "show") {
+  const isMovie = kind === "movie";
   return new Promise((resolve) => {
     const body = h(
       "form",
@@ -67,17 +68,19 @@ export function openConfirmDeleteDialog(showTitle) {
       h(
         "p",
         { className: "setting-desc", style: "margin:0 0 14px;" },
-        `"${showTitle}" dizisi ve t\u00fcm b\u00f6l\u00fcm ilerlemesi silinecek. Bu i\u015flem geri al\u0131namaz.`
+        isMovie
+          ? `"${itemTitle}" filmi k\u00fct\u00fcphaneden silinecek. Bu i\u015flem geri al\u0131namaz.`
+          : `"${itemTitle}" dizisi ve t\u00fcm b\u00f6l\u00fcm ilerlemesi silinecek. Bu i\u015flem geri al\u0131namaz.`
       ),
       h(
         "div",
         { className: "dialog-footer" },
         h("button", { type: "submit", value: "cancel", className: "btn", autofocus: true }, "Vazge\u00e7"),
-        h("button", { type: "submit", value: "delete", className: "btn btn-danger" }, "Diziyi Sil")
+        h("button", { type: "submit", value: "delete", className: "btn btn-danger" }, isMovie ? "Filmi Sil" : "Diziyi Sil")
       )
     );
 
-    const dialog = mountDialog("epmark-confirm-delete", "Diziyi Sil", body);
+    const dialog = mountDialog("epmark-confirm-delete", isMovie ? "Filmi Sil" : "Diziyi Sil", body);
     dialog.addEventListener("close", () => {
       const val = dialog.returnValue;
       dialog.returnValue = "";
@@ -149,7 +152,7 @@ export function openSettingsDialog({
       const text = await file.text();
       const json = JSON.parse(text);
       const res = await onImport(json);
-      importStatus.textContent = `Yedek y\u00fcklendi: ${res.showCount} dizi, ${res.siteCount} site.`;
+      importStatus.textContent = `Yedek y\u00fcklendi: ${res.showCount} dizi, ${res.movieCount || 0} film, ${res.siteCount} site.`;
     } catch (err) {
       importStatus.textContent = err?.message || "Dosya okunamad\u0131.";
     }
@@ -475,4 +478,115 @@ export function openMergeDialog({ sourceShow, otherShows, onConfirm }) {
     dialog.returnValue = "";
     dialog.remove();
   });
+}
+
+export function openMovieRematchDialog({ movie, onSearch, onSelect }) {
+  const input = h("input", {
+    type: "search",
+    id: "rematch-movie-query",
+    name: "query",
+    className: "input",
+    value: movie.title,
+    placeholder: "Film ad\u0131 ara (\u00f6rn. Inception)",
+    autocorrect: "off",
+    spellcheck: "false",
+    required: true,
+    autofocus: true
+  });
+
+  const statusLine = h("div", { className: "field-hint", role: "status", "aria-live": "polite" });
+  const listEl = h("div", { className: "tvmaze-results" });
+
+  let dialog;
+
+  async function runSearch(query) {
+    const q = query.trim();
+    if (q.length < 2) return;
+    statusLine.textContent = "Filmler aran\u0131yor...";
+    listEl.replaceChildren();
+    try {
+      const results = await onSearch(q);
+      if (!results.length) {
+        statusLine.textContent = "E\u015fle\u015fen film bulunamad\u0131.";
+        return;
+      }
+      statusLine.textContent = `${results.length} sonu\u00e7 bulundu. Do\u011fru filmi se\u00e7in:`;
+      for (const item of results) {
+        const meta = [
+          item.year,
+          item.runtimeMinutes ? `${item.runtimeMinutes} dk` : "",
+          item.director,
+          ...(item.genres || [])
+        ]
+          .filter(Boolean)
+          .join(" \u00b7 ");
+        const thumb = item.posterUrl
+          ? h("img", {
+              src: item.posterUrl,
+              alt: "",
+              className: "tvmaze-thumb",
+              loading: "lazy",
+              referrerpolicy: "no-referrer"
+            })
+          : h("div", { className: "tvmaze-thumb" });
+
+        const btn = h(
+          "button",
+          {
+            type: "button",
+            className: "tvmaze-item",
+            onClick: async () => {
+              btn.disabled = true;
+              statusLine.textContent = "Film bilgileri kaydediliyor...";
+              await onSelect(item.itunesId);
+              dialog.close("selected");
+            }
+          },
+          thumb,
+          h(
+            "div",
+            { style: "min-width:0;flex:1;" },
+            h("div", { style: "font-weight:650;font-size:13px;" }, item.title),
+            h("div", { className: "field-hint" }, meta || "Film")
+          )
+        );
+        listEl.appendChild(btn);
+      }
+    } catch (err) {
+      statusLine.textContent = err?.message || "Arama ba\u015far\u0131s\u0131z oldu.";
+    }
+  }
+
+  const form = h(
+    "form",
+    {
+      onSubmit: async (e) => {
+        e.preventDefault();
+        await runSearch(input.value);
+      }
+    },
+    h("label", { className: "field-label", for: "rematch-movie-query" }, "Film Ad\u0131"),
+    h(
+      "div",
+      { className: "field-row" },
+      input,
+      h("button", { type: "submit", className: "btn btn-primary" }, "Ara")
+    )
+  );
+
+  const body = h(
+    "div",
+    { style: "display:flex;flex-direction:column;gap:10px;" },
+    form,
+    statusLine,
+    listEl
+  );
+
+  dialog = mountDialog("epmark-movie-rematch-dialog", "Film E\u015fle\u015ftir", body);
+  dialog.addEventListener("close", () => {
+    dialog.returnValue = "";
+    dialog.remove();
+  });
+
+  runSearch(movie.title);
 }

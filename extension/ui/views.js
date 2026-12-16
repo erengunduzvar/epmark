@@ -11,7 +11,7 @@ import {
 } from "../core/engine.js";
 import { normalizeDomain, normalizeTitle } from "../core/normalize.js";
 import { formatRelativeTime, h, icon } from "./icons.js";
-import { openConfirmDeleteDialog, openMergeDialog, openRematchDialog } from "./dialogs.js";
+import { openConfirmDeleteDialog, openMergeDialog, openMovieRematchDialog, openRematchDialog } from "./dialogs.js";
 
 function getSeasonStructure(show) {
   const seasonsMap = new Map();
@@ -474,6 +474,7 @@ export function buildSitesView(ctx) {
   const { uiState, sendMsg, refreshData, setBanner, render } = ctx;
   const sites = uiState.data.sites || [];
   const shows = Object.values(uiState.data.shows || {});
+  const movies = Object.values(uiState.data.movies || {});
 
   const domainInput = h("input", {
     type: "text",
@@ -576,7 +577,10 @@ export function buildSitesView(ctx) {
     );
   } else {
     for (const site of sites) {
-      const count = shows.filter((s) => (s.domainsSeen || []).includes(site.domain)).length;
+      const showCount = shows.filter((s) => (s.domainsSeen || []).includes(site.domain)).length;
+      const movieCount = movies.filter((m) => (m.domainsSeen || []).includes(site.domain)).length;
+      const countText =
+        movieCount > 0 ? `${showCount} dizi, ${movieCount} film` : `${showCount} dizi`;
       const isEditingSel = uiState.editingSelectorDomain === site.domain;
 
       const checkbox = h("input", {
@@ -639,7 +643,7 @@ export function buildSitesView(ctx) {
                 h(
                   "div",
                   { className: "field-hint" },
-                  `${count} dizi${site.customSelector ? " \u2014 \u00f6zel se\u00e7ici" : ""}`
+                  `${countText}${site.customSelector ? " \u2014 \u00f6zel se\u00e7ici" : ""}`
                 )
               )
             ),
@@ -701,6 +705,13 @@ export function buildSitesView(ctx) {
 }
 
 function describeHistoryItem(item) {
+  if (item.mediaType === "movie") {
+    const yearTag = item.year ? ` (${item.year})` : "";
+    if (item.type === "movie_started") return `Film${yearTag} izlemeye ba\u015fland\u0131`;
+    if (item.type === "movie_completed") return `Film${yearTag} bitirildi i\u015faretlendi`;
+    if (item.type === "movie_watching") return `Film${yearTag} tekrar izleniyor i\u015faretlendi`;
+    return `Film${yearTag}`;
+  }
   const code = formatEpisodeCode(item.season, item.episode);
   if (item.type === "episode_advanced" && item.autoCompleted?.length) {
     const prev = item.autoCompleted[item.autoCompleted.length - 1];
@@ -802,4 +813,203 @@ export function filterShows(shows, uiState) {
       .join(" ");
     return hay.includes(q);
   });
+}
+
+export function filterMovies(movies, uiState) {
+  const q = normalizeTitle(uiState.movieSearchQuery || "");
+  const filter = uiState.movieFilter || "all";
+  return movies.filter((movie) => {
+    const st = movie.status || "watching";
+    if (filter === "watching" && st !== "watching") return false;
+    if (filter === "completed" && st !== "completed") return false;
+    if (!q) return true;
+    const hay = [
+      movie.title,
+      movie.director || "",
+      movie.year ? String(movie.year) : "",
+      ...(movie.genres || []),
+      ...(movie.aliases || []),
+      ...(movie.domainsSeen || [])
+    ]
+      .map(normalizeTitle)
+      .join(" ");
+    return hay.includes(q);
+  });
+}
+
+export function buildMovieCard(movie, ctx) {
+  const { sendMsg, refreshData, setBanner } = ctx;
+  const isCompleted = movie.status === "completed";
+
+  const initials = (movie.title || "?")
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || "")
+    .join("");
+
+  const posterWrap = h("div", { className: "poster-wrap" });
+  if (movie.posterUrl) {
+    const img = h("img", {
+      src: movie.posterUrl,
+      alt: "",
+      className: "poster-img",
+      loading: "lazy",
+      referrerpolicy: "no-referrer"
+    });
+    img.addEventListener("error", () => {
+      posterWrap.replaceChildren(h("span", { className: "poster-fallback" }, initials));
+    });
+    posterWrap.appendChild(img);
+  } else {
+    posterWrap.appendChild(h("span", { className: "poster-fallback" }, initials));
+  }
+
+  const statusBadge = isCompleted
+    ? h("span", { className: "badge badge-completed" }, "Bitirildi")
+    : h("span", { className: "badge badge-watching" }, "\u0130zleniyor");
+
+  const detailParts = [];
+  if (movie.year) detailParts.push(String(movie.year));
+  if (movie.runtimeMinutes) detailParts.push(`${movie.runtimeMinutes} dk`);
+  if (movie.genres?.length) detailParts.push(movie.genres[0]);
+  if (movie.director) detailParts.push(movie.director);
+
+  const infoLine = h(
+    "div",
+    { className: "show-episode-line" },
+    h("span", { className: "ep-code" }, "F\u0130LM"),
+    h("span", {}, detailParts.length ? detailParts.join(" \u00b7 ") : "Film")
+  );
+
+  const metaItems = [];
+  if (movie.domainsSeen?.length) {
+    metaItems.push(h("span", {}, movie.domainsSeen.join(", ")));
+  }
+  if (movie.lastWatchedAt) {
+    metaItems.push(h("span", {}, formatRelativeTime(movie.lastWatchedAt)));
+  }
+  if (!movie.itunesId) {
+    metaItems.push(h("span", { className: "badge badge-neutral" }, "Yerel"));
+  }
+
+  const actionRow = h(
+    "div",
+    { className: "show-actions" },
+    movie.lastUrl
+      ? h(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            onClick: async () => {
+              await chrome.tabs.create({ url: movie.lastUrl, active: true });
+            }
+          },
+          icon("external", 13),
+          isCompleted ? "Tekrar A\u00e7" : "Devam Et"
+        )
+      : null,
+    h(
+      "button",
+      {
+        type: "button",
+        className: isCompleted ? "btn btn-sm" : "btn btn-success btn-sm",
+        onClick: async () => {
+          await sendMsg({
+            type: "MARK_MOVIE_STATUS",
+            canonicalId: movie.canonicalId,
+            status: isCompleted ? "watching" : "completed"
+          });
+          await refreshData();
+        }
+      },
+      icon(isCompleted ? "play" : "check", 13),
+      isCompleted ? "\u0130zleniyor Yap" : "Bitir"
+    ),
+    ctx.openChatFor
+      ? h(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-sm",
+            title: `${movie.title} film sohbetini a\u00e7`,
+            onClick: () => ctx.openChatFor(movie.canonicalId, movie.title, 1, 1, true)
+          },
+          icon("chat", 13),
+          "Sohbet"
+        )
+      : null,
+    h(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        title: "Film bilgilerini e\u015fle\u015ftir",
+        onClick: () => {
+          openMovieRematchDialog({
+            movie,
+            onSearch: async (q) => {
+              const res = await sendMsg({ type: "SEARCH_MOVIES", query: q });
+              return res.results || [];
+            },
+            onSelect: async (itunesId) => {
+              const res = await sendMsg({
+                type: "REMATCH_MOVIE",
+                oldCanonicalId: movie.canonicalId,
+                itunesId
+              });
+              setBanner(
+                res.merged
+                  ? "Film mevcut kay\u0131tla otomatik birle\u015ftirildi."
+                  : "Film bilgileri e\u015fle\u015ftirildi.",
+                "success"
+              );
+              await refreshData();
+            }
+          });
+        }
+      },
+      "E\u015fle\u015ftir"
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        style: "margin-inline-start:auto;",
+        title: "Filmi sil",
+        onClick: async () => {
+          const confirmed = await openConfirmDeleteDialog(movie.title, "movie");
+          if (!confirmed) return;
+          await sendMsg({ type: "DELETE_MOVIE", canonicalId: movie.canonicalId });
+          setBanner(`"${movie.title}" silindi.`, "info");
+          await refreshData();
+        }
+      },
+      icon("trash", 13)
+    )
+  );
+
+  return h(
+    "article",
+    { className: "show-card" },
+    h(
+      "div",
+      { className: "show-main" },
+      posterWrap,
+      h(
+        "div",
+        { className: "show-body" },
+        h(
+          "div",
+          { className: "show-head" },
+          h("div", { className: "show-title-btn", style: "cursor:default;" }, movie.title),
+          statusBadge
+        ),
+        infoLine,
+        h("div", { className: "show-meta-row" }, ...metaItems)
+      )
+    ),
+    actionRow
+  );
 }
