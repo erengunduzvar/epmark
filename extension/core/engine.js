@@ -33,6 +33,36 @@ export function compareEpisodes(a, b) {
   return a.episode - b.episode;
 }
 
+/**
+ * Picks the initial UI tab when the popup or side panel opens:
+ * 1. If the user left the extension on the Chat tab, restore "chat".
+ * 2. Otherwise, if the active browser tab has a detected movie or episode, match its tab.
+ * 3. Otherwise, compare the most recently watched movie vs. series timestamp.
+ */
+export function resolveInitialTab({ lastUiTab = "", activeTab = null, shows = {}, movies = {} } = {}) {
+  if (lastUiTab === "chat") return "chat";
+
+  const det = activeTab?.detection;
+  if (det?.detected) {
+    return det.mediaType === "movie" ? "movies" : "shows";
+  }
+
+  let latestShowAt = 0;
+  for (const s of Object.values(shows || {})) {
+    const ts = Number(s?.lastWatchedAt) || 0;
+    if (ts > latestShowAt) latestShowAt = ts;
+  }
+
+  let latestMovieAt = 0;
+  for (const m of Object.values(movies || {})) {
+    const ts = Number(m?.lastWatchedAt) || 0;
+    if (ts > latestMovieAt) latestMovieAt = ts;
+  }
+
+  if (latestMovieAt > latestShowAt) return "movies";
+  return "shows";
+}
+
 function cloneDeep(obj) {
   return obj === undefined ? undefined : JSON.parse(JSON.stringify(obj));
 }

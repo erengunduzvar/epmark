@@ -6,7 +6,8 @@ import {
   countUncompletedPriorEpisodes,
   episodeKey,
   formatEpisodeCode,
-  getShowStats
+  getShowStats,
+  resolveInitialTab
 } from "../core/engine.js";
 import { h, icon } from "./icons.js";
 import { openSettingsDialog } from "./dialogs.js";
@@ -21,9 +22,11 @@ import {
 import { ChatController } from "./chat-view.js";
 
 const isPopup = document.body.dataset.surface === "popup";
+const LAST_TAB_STORAGE_KEY = "lastUiTab";
 
 const uiState = {
   tab: "shows",
+  initialTabResolved: false,
   filter: "all",
   searchQuery: "",
   movieFilter: "all",
@@ -80,6 +83,27 @@ const chatController = new ChatController({
   isPopup
 });
 
+function persistLastTab(tabId) {
+  try {
+    chrome.storage?.local?.set({ [LAST_TAB_STORAGE_KEY]: tabId });
+  } catch {
+    // Ignore transient storage errors
+  }
+}
+
+function setActiveTab(nextTab, { skipRender = false } = {}) {
+  if (uiState.tab === "chat" && nextTab !== "chat") {
+    chatController.disconnect();
+  }
+  if (nextTab === "chat" && !chatController.target) {
+    chatController.target = chatController.pickDefaultTarget();
+  }
+  uiState.tab = nextTab;
+  uiState.banner = null;
+  persistLastTab(nextTab);
+  if (!skipRender) render();
+}
+
 function openChatFor(canonicalId, showTitle, season, episode, isMovie = false) {
   chatController.target = {
     canonicalId,
@@ -88,17 +112,34 @@ function openChatFor(canonicalId, showTitle, season, episode, isMovie = false) {
     episode: Number(episode) || 1,
     isMovie: Boolean(isMovie)
   };
-  uiState.tab = "chat";
-  uiState.banner = null;
-  render();
+  setActiveTab("chat");
 }
 
 async function refreshData() {
   try {
-    const res = await sendMsg({ type: "GET_DASHBOARD_DATA" });
+    const [res, storedTab] = await Promise.all([
+      sendMsg({ type: "GET_DASHBOARD_DATA" }),
+      !uiState.initialTabResolved && chrome.storage?.local
+        ? chrome.storage.local.get(LAST_TAB_STORAGE_KEY)
+        : Promise.resolve(null)
+    ]);
     const prevDet = uiState.activeTab?.detection;
     uiState.data = res.state;
     uiState.activeTab = res.activeTab;
+
+    if (!uiState.initialTabResolved) {
+      uiState.initialTabResolved = true;
+      const initialTab = resolveInitialTab({
+        lastUiTab: storedTab?.[LAST_TAB_STORAGE_KEY] || "",
+        activeTab: res.activeTab,
+        shows: res.state.shows,
+        movies: res.state.movies
+      });
+      uiState.tab = initialTab;
+      if (initialTab === "chat" && !chatController.target) {
+        chatController.target = chatController.pickDefaultTarget();
+      }
+    }
 
     // If user is on the Chat tab and navigated to a new episode on the active tab,
     // automatically switch the chat room to the newly started episode!
@@ -575,15 +616,7 @@ function buildTabBar() {
           className: "tab-btn",
           "aria-selected": String(uiState.tab === t.id),
           onClick: () => {
-            if (uiState.tab === "chat" && t.id !== "chat") {
-              chatController.disconnect();
-            }
-            if (t.id === "chat" && !chatController.target) {
-              chatController.target = chatController.pickDefaultTarget();
-            }
-            uiState.tab = t.id;
-            uiState.banner = null;
-            render();
+            setActiveTab(t.id);
           }
         },
         t.label,
@@ -619,8 +652,7 @@ function renderShowsListInto(container, allShows, prefiltered) {
                     type: "button",
                     className: "btn btn-primary btn-sm",
                     onClick: () => {
-                      uiState.tab = "sites";
-                      render();
+                      setActiveTab("sites");
                     }
                   },
                   "Site Ekle"
@@ -736,8 +768,7 @@ function renderMoviesListInto(container, allMovies, prefiltered) {
                     type: "button",
                     className: "btn btn-primary btn-sm",
                     onClick: () => {
-                      uiState.tab = "sites";
-                      render();
+                      setActiveTab("sites");
                     }
                   },
                   "Site Ekle"
@@ -880,6 +911,9 @@ function render() {
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "local") {
     const keys = Object.keys(changes);
+    if (keys.every((k) => k === LAST_TAB_STORAGE_KEY)) {
+      return;
+    }
     // Do not wipe focused chat composer when only room message cache persisted!
     if (uiState.tab === "chat" && keys.length === 1 && keys[0] === "chatCache") {
       return;

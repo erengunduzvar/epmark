@@ -8,6 +8,7 @@ import {
   markPreviousEpisodesCompleted,
   mergeShows,
   rematchShow,
+  resolveInitialTab,
   undoHistoryEntry
 } from "../extension/core/engine.js";
 
@@ -290,4 +291,45 @@ test("markPreviousEpisodesCompleted falls back to 1..(episode-1) for offline sho
   assert.equal(bulk.shows["local:offline-show"].episodes["1:2"].status, "completed");
   assert.equal(bulk.shows["local:offline-show"].episodes["1:3"].status, "completed");
   assert.equal(bulk.shows["local:offline-show"].episodes["1:4"].status, "watching");
+});
+
+test("resolveInitialTab restores chat when last on chat, otherwise picks most recently watched movie or show", () => {
+  const shows = { "tvmaze:1": { lastWatchedAt: 1000 } };
+  const movies = { "itunes:2": { lastWatchedAt: 2000 } };
+
+  // Last left on Chat -> always reopen Chat
+  assert.equal(
+    resolveInitialTab({ lastUiTab: "chat", shows, movies }),
+    "chat"
+  );
+
+  // Not on Chat, most recent media is a movie -> Movies tab
+  assert.equal(
+    resolveInitialTab({ lastUiTab: "shows", shows, movies }),
+    "movies"
+  );
+
+  // Not on Chat, most recent media is a show -> Shows tab
+  assert.equal(
+    resolveInitialTab({
+      lastUiTab: "movies",
+      shows: { "tvmaze:1": { lastWatchedAt: 5000 } },
+      movies
+    }),
+    "shows"
+  );
+
+  // Active tab currently playing a movie overrides older show timestamp
+  assert.equal(
+    resolveInitialTab({
+      lastUiTab: "shows",
+      activeTab: { detection: { detected: true, mediaType: "movie" } },
+      shows: { "tvmaze:1": { lastWatchedAt: 9000 } },
+      movies
+    }),
+    "movies"
+  );
+
+  // Empty library defaults to shows
+  assert.equal(resolveInitialTab({}), "shows");
 });
