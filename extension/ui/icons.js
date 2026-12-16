@@ -25,6 +25,7 @@ const ICON_PATHS = {
   ban: '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="m4.2 11.8 7.6-7.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>',
   mute: '<path d="M3 6.2h2.4L9 3.2v9.6L5.4 9.8H3a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="none"/><path d="m11.2 6 3 4m0-4-3 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>',
   film: '<rect x="2" y="3" width="12" height="10" rx="1.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M5 3v10M11 3v10M2 6h3M11 6h3M2 10h3M11 10h3" stroke="currentColor" stroke-width="1.3"/>',
+  download: '<path d="M8 2.5v7.2m0 0-3-3m3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   close: '<path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>'
 };
 

@@ -44,6 +44,7 @@ const uiState = {
     chatRelays: [],
     mutedPubkeys: [],
     blockedUsers: {},
+    updateStatus: null,
     settings: {
       showInPageToast: true,
       autoCompleteGapEpisodes: false,
@@ -262,6 +263,12 @@ function buildHeader() {
             relays: uiState.data.chatRelays || [],
             mutedPubkeys: uiState.data.mutedPubkeys || [],
             blockedUsers: uiState.data.blockedUsers || {},
+            updateStatus: uiState.data.updateStatus || null,
+            onCheckUpdates: async () => {
+              const res = await sendMsg({ type: "CHECK_FOR_UPDATES", force: true });
+              await refreshData();
+              return res.updateStatus;
+            },
             onUpdateSettings: async (patch) => {
               if (patch.chatMuted) {
                 chatController.disconnect();
@@ -322,6 +329,42 @@ function buildHeader() {
       )
     ),
     h("div", { className: "topbar-actions" }, ...actions)
+  );
+}
+
+function buildUpdateStrip() {
+  const upd = uiState.data.updateStatus;
+  if (!upd?.hasUpdate || !upd.latestVersion) return null;
+
+  return h(
+    "div",
+    { className: "update-strip", role: "status", "aria-live": "polite" },
+    h(
+      "div",
+      { className: "context-info" },
+      h("div", { className: "context-title" }, `Yeni s\u00fcr\u00fcm haz\u0131r: v${upd.latestVersion}`),
+      h("div", { className: "context-meta" }, `Cihazdaki s\u00fcr\u00fcm: v${upd.currentVersion}`)
+    ),
+    h(
+      "div",
+      { className: "context-actions" },
+      h(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          title: `GitHub'dan v${upd.latestVersion} s\u00fcr\u00fcm\u00fcn\u00fc indir`,
+          onClick: async () => {
+            const targetUrl = upd.releaseUrl || upd.downloadUrl;
+            if (targetUrl) {
+              await chrome.tabs.create({ url: targetUrl, active: true });
+            }
+          }
+        },
+        icon("download", 13),
+        "G\u00fcncelle"
+      )
+    )
   );
 }
 
@@ -898,6 +941,7 @@ function render() {
 
   root.replaceChildren(
     buildHeader(),
+    buildUpdateStrip(),
     buildContextStrip(),
     buildTabBar(),
     h(

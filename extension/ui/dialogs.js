@@ -95,6 +95,8 @@ export function openSettingsDialog({
   relays = [],
   mutedPubkeys = [],
   blockedUsers = {},
+  updateStatus = null,
+  onCheckUpdates,
   onUpdateSettings,
   onUpdateRelays,
   onUnblockUser,
@@ -322,7 +324,65 @@ export function openSettingsDialog({
         ),
         fileInput
       ),
-      importStatus
+      importStatus,
+      (() => {
+        const versionBox = h("div", {
+          style: "padding-top:10px;border-top:var(--rule-hair) solid var(--color-rule);display:flex;flex-direction:column;gap:6px;"
+        });
+        const renderVersionState = (upd, customMsg = "") => {
+          const curVer = upd?.currentVersion || chrome.runtime.getManifest?.()?.version || "";
+          const descText =
+            customMsg ||
+            (upd?.hasUpdate
+              ? `Yeni s\u00fcr\u00fcm mevcut: v${upd.latestVersion} (cihazda v${curVer})`
+              : upd?.latestVersion
+                ? `G\u00fcncelsiniz (v${curVer})`
+                : `Cihazdaki s\u00fcr\u00fcm: v${curVer}`);
+          const checkBtn = h(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-sm",
+              onClick: async () => {
+                if (!onCheckUpdates) return;
+                checkBtn.disabled = true;
+                checkBtn.textContent = "Kontrol ediliyor...";
+                try {
+                  const fresh = await onCheckUpdates();
+                  renderVersionState(fresh);
+                } catch (err) {
+                  renderVersionState(upd, err?.message || "GitHub'a ula\u015f\u0131lamad\u0131.");
+                }
+              }
+            },
+            "G\u00fcncellemeyi Kontrol Et"
+          );
+          const actions = [checkBtn];
+          if (upd?.hasUpdate && (upd.releaseUrl || upd.downloadUrl)) {
+            actions.push(
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-primary btn-sm",
+                  onClick: async () => {
+                    await chrome.tabs.create({ url: upd.releaseUrl || upd.downloadUrl, active: true });
+                  }
+                },
+                icon("download", 13),
+                `G\u00fcncelle (v${upd.latestVersion})`
+              )
+            );
+          }
+          versionBox.replaceChildren(
+            h("div", { className: "setting-title" }, "S\u00fcr\u00fcm ve G\u00fcncelleme"),
+            h("div", { className: "field-hint", role: "status", "aria-live": "polite" }, descText),
+            h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;" }, ...actions)
+          );
+        };
+        renderVersionState(updateStatus);
+        return versionBox;
+      })()
     )
   );
 
