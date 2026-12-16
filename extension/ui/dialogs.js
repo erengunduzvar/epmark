@@ -106,6 +106,15 @@ export function openSettingsDialog({ settings, onUpdateSettings, onExport, onImp
     onUpdateSettings({ autoCompleteGapEpisodes: gapCheck.checked });
   });
 
+  const priorCheck = h("input", {
+    type: "checkbox",
+    id: "set-prior",
+    checked: Boolean(settings.autoMarkPriorEpisodes)
+  });
+  priorCheck.addEventListener("change", () => {
+    onUpdateSettings({ autoMarkPriorEpisodes: priorCheck.checked });
+  });
+
   const fileInput = h("input", {
     type: "file",
     accept: "application/json,.json",
@@ -158,6 +167,21 @@ export function openSettingsDialog({ settings, onUpdateSettings, onExport, onImp
           "div",
           { className: "setting-desc" },
           "\u00d6rne\u011fin 1. b\u00f6l\u00fcmden do\u011frudan 4. b\u00f6l\u00fcme ge\u00e7ti\u011finizde 2 ve 3. b\u00f6l\u00fcmleri de bitirildi i\u015faretler."
+        )
+      )
+    ),
+    h(
+      "label",
+      { className: "setting-row", for: "set-prior" },
+      priorCheck,
+      h(
+        "div",
+        {},
+        h("div", { className: "setting-title" }, "\u00d6nceki t\u00fcm b\u00f6l\u00fcmleri otomatik bitirildi say"),
+        h(
+          "div",
+          { className: "setting-desc" },
+          "Bir diziyi ortas\u0131ndan a\u00e7t\u0131\u011f\u0131n\u0131zda (takip etmeyi unuttu\u011funuzda) o b\u00f6l\u00fcmden \u00f6nceki t\u00fcm b\u00f6l\u00fcmleri otomatik bitirildi i\u015faretler."
         )
       )
     ),

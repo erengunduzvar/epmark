@@ -131,7 +131,7 @@
     return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
   }
 
-  function showShadowToast({ title, subtitle, badge, historyId = null }) {
+  function showShadowToast({ title, subtitle, badge, historyId = null, markPriorAction = null }) {
     const hostId = "epmark-toast-host";
     let host = document.getElementById(hostId);
     if (!host) {
@@ -246,6 +246,14 @@
         color: oklch(94% 0.02 80);
       }
       .undo:hover { background: oklch(27% 0.02 40); }
+      .catchup {
+        background: oklch(70% 0.2 45);
+        border-color: oklch(70% 0.2 45);
+        color: oklch(14% 0.02 40);
+        font-weight: 600;
+      }
+      .catchup:hover { background: oklch(75% 0.2 45); }
+      .actions { flex-wrap: wrap; }
       .close {
         flex: 0 0 auto;
         border-color: transparent;
@@ -298,26 +306,71 @@
       }, 220);
     };
 
-    if (historyId) {
+    let activeHistoryId = historyId;
+    const hasPriorAction = Boolean(markPriorAction && markPriorAction.count > 0);
+
+    if (activeHistoryId || hasPriorAction) {
       const actions = document.createElement("div");
       actions.className = "actions";
-      const undoBtn = document.createElement("button");
-      undoBtn.type = "button";
-      undoBtn.className = "undo";
-      undoBtn.textContent = "Geri Al";
-      undoBtn.addEventListener("click", async () => {
-        undoBtn.disabled = true;
-        undoBtn.textContent = "Geri al\u0131n\u0131yor...";
-        try {
-          await chrome.runtime.sendMessage({ type: "UNDO_HISTORY", historyId });
-          subEl.textContent = "\u0130\u015flem geri al\u0131nd\u0131.";
-          actions.remove();
-          setTimeout(dismiss, 1400);
-        } catch {
-          dismiss();
-        }
-      });
-      actions.appendChild(undoBtn);
+
+      const renderUndoBtn = (targetHistoryId) => {
+        const undoBtn = document.createElement("button");
+        undoBtn.type = "button";
+        undoBtn.className = "undo";
+        undoBtn.textContent = "Geri Al";
+        undoBtn.addEventListener("click", async () => {
+          undoBtn.disabled = true;
+          undoBtn.textContent = "Geri al\u0131n\u0131yor...";
+          try {
+            await chrome.runtime.sendMessage({ type: "UNDO_HISTORY", historyId: targetHistoryId });
+            subEl.textContent = "\u0130\u015flem geri al\u0131nd\u0131.";
+            actions.remove();
+            setTimeout(dismiss, 1400);
+          } catch {
+            dismiss();
+          }
+        });
+        return undoBtn;
+      };
+
+      if (hasPriorAction) {
+        const priorBtn = document.createElement("button");
+        priorBtn.type = "button";
+        priorBtn.className = "catchup";
+        priorBtn.textContent = `\u00d6ncekileri Bitir (${markPriorAction.count})`;
+        priorBtn.addEventListener("click", async () => {
+          priorBtn.disabled = true;
+          priorBtn.textContent = "\u0130\u015faretleniyor...";
+          try {
+            const res = await chrome.runtime.sendMessage({
+              type: "MARK_PRIOR_COMPLETED",
+              canonicalId: markPriorAction.canonicalId,
+              season: markPriorAction.season,
+              episode: markPriorAction.episode,
+              includeTarget: false
+            });
+            if (res?.ok && res.changed) {
+              subEl.textContent = `${res.completedCount} \u00f6nceki b\u00f6l\u00fcm bitirildi i\u015faretlendi.`;
+              actions.replaceChildren();
+              if (res.historyId) {
+                activeHistoryId = res.historyId;
+                actions.appendChild(renderUndoBtn(res.historyId));
+              }
+              scheduleDismiss();
+            } else {
+              priorBtn.remove();
+            }
+          } catch {
+            dismiss();
+          }
+        });
+        actions.appendChild(priorBtn);
+      }
+
+      if (activeHistoryId) {
+        actions.appendChild(renderUndoBtn(activeHistoryId));
+      }
+
       body.appendChild(actions);
     }
 
@@ -339,9 +392,10 @@
       toast.classList.add("visible");
     });
 
+    const dismissDelay = hasPriorAction ? 7200 : 4800;
     const scheduleDismiss = () => {
       if (toastDismissTimer) clearTimeout(toastDismissTimer);
-      toastDismissTimer = setTimeout(dismiss, 4800);
+      toastDismissTimer = setTimeout(dismiss, dismissDelay);
     };
 
     toast.addEventListener("mouseenter", () => {
@@ -384,7 +438,16 @@
           title: ev.showTitle,
           badge: curCode,
           subtitle,
-          historyId: ev.historyId
+          historyId: ev.historyId,
+          markPriorAction:
+            ev.uncompletedPriorCount > 0
+              ? {
+                  canonicalId: ev.canonicalId,
+                  season: ev.season,
+                  episode: ev.episode,
+                  count: ev.uncompletedPriorCount
+                }
+              : null
         });
       }
     } catch {

@@ -77,6 +77,63 @@ export function getShowStats(show) {
 }
 
 /**
+ * Collects all known episodes strictly before (season, episode), or up to and including it when includeTarget=true.
+ * Uses TVMaze episodeCatalog when available, plus any already-tracked episodes, and falls back to 1..(episode-1)
+ * in the current season for offline/local shows without a catalog.
+ */
+export function listPriorEpisodes(show, season, episode, { includeTarget = false } = {}) {
+  const target = { season, episode };
+  const map = new Map();
+  const matchesBound = (cand) => {
+    const cmp = compareEpisodes(cand, target);
+    return includeTarget ? cmp <= 0 : cmp < 0;
+  };
+
+  const catalog = show?.episodeCatalog || {};
+  const hasCatalog = Object.keys(catalog).length > 0;
+
+  for (const [key, meta] of Object.entries(catalog)) {
+    const [cs, ce] = key.split(":").map(Number);
+    if (!Number.isFinite(cs) || !Number.isFinite(ce)) continue;
+    const item = { season: cs, episode: ce, name: meta?.name || "" };
+    if (matchesBound(item)) map.set(key, item);
+  }
+
+  for (const [key, ep] of Object.entries(show?.episodes || {})) {
+    const item = { season: ep.season, episode: ep.episode, name: ep.name || "" };
+    if (matchesBound(item) && !map.has(key)) {
+      map.set(key, item);
+    }
+  }
+
+  if (!hasCatalog) {
+    const maxEp = includeTarget ? episode : episode - 1;
+    for (let e = 1; e <= maxEp; e++) {
+      const key = episodeKey(season, e);
+      if (!map.has(key)) {
+        map.set(key, { season, episode: e, name: "" });
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort(compareEpisodes);
+}
+
+/**
+ * Counts how many known episodes strictly before (season, episode) are not yet completed.
+ */
+export function countUncompletedPriorEpisodes(show, season, episode) {
+  if (!show) return 0;
+  const priors = listPriorEpisodes(show, season, episode, { includeTarget: false });
+  let count = 0;
+  for (const item of priors) {
+    const rec = show.episodes?.[episodeKey(item.season, item.episode)];
+    if (rec?.status !== "completed") count++;
+  }
+  return count;
+}
+
+/**
  * Finds the next episode after (season, episode) using the TVMaze catalog when available,
  * automatically handling season finales (e.g. S01E07 -> S02E01).
  */
@@ -215,6 +272,7 @@ export function applyEpisodeVisit(
         episode,
         status: existingEp.status,
         autoCompleted: [],
+        uncompletedPriorCount: countUncompletedPriorEpisodes(show, season, episode),
         historyId: null,
         mappedFromAbsolute: mapped.mappedFromAbsolute
       }
@@ -251,32 +309,67 @@ export function applyEpisodeVisit(
     autoCompleted.push({ season: prevEp.season, episode: prevEp.episode });
   }
 
-  // Optional setting: also mark intermediate catalog episodes between last completed & current
-  if (settings.autoCompleteGapEpisodes && earlierWatching.length > 0 && show.episodeCatalog) {
-    const anchor = earlierWatching[earlierWatching.length - 1];
-    for (const [catKey, catMeta] of Object.entries(show.episodeCatalog)) {
-      const [cs, ce] = catKey.split(":").map(Number);
-      if (
-        compareEpisodes({ season: cs, episode: ce }, anchor) > 0 &&
-        compareEpisodes({ season: cs, episode: ce }, { season, episode }) < 0 &&
-        !show.episodes[catKey]
-      ) {
-        show.episodes[catKey] = {
-          season: cs,
-          episode: ce,
-          name: catMeta.name || "",
-          status: "completed",
-          startedAt: now,
-          lastVisitedAt: now,
-          completedAt: now,
-          autoCompletedBy: epKey,
-          lastUrl: "",
-          lastDomain: domain
-        };
-        autoCompleted.push({ season: cs, episode: ce });
+  // Optional setting: mark ALL prior episodes (from S01E01 up to before this episode) as completed
+  if (settings.autoMarkPriorEpisodes) {
+    const priors = listPriorEpisodes(show, season, episode, { includeTarget: false });
+    const alreadyAdded = new Set(autoCompleted.map((item) => episodeKey(item.season, item.episode)));
+    for (const item of priors) {
+      const pKey = episodeKey(item.season, item.episode);
+      const existingPrior = show.episodes[pKey];
+      if (existingPrior?.status === "completed") continue;
+      show.episodes[pKey] = {
+        season: item.season,
+        episode: item.episode,
+        name: existingPrior?.name || item.name || "",
+        status: "completed",
+        startedAt: existingPrior?.startedAt || now,
+        lastVisitedAt: existingPrior?.lastVisitedAt || now,
+        completedAt: now,
+        autoCompletedBy: epKey,
+        lastUrl: existingPrior?.lastUrl || "",
+        lastDomain: existingPrior?.lastDomain || domain
+      };
+      if (!alreadyAdded.has(pKey)) {
+        alreadyAdded.add(pKey);
+        autoCompleted.push({ season: item.season, episode: item.episode });
       }
     }
     autoCompleted.sort(compareEpisodes);
+  } else if (settings.autoCompleteGapEpisodes && show.episodeCatalog) {
+    // Optional setting: also mark intermediate catalog episodes between last earlier episode & current
+    const earlierAnchors = Object.values(show.episodes)
+      .filter(
+        (ep) =>
+          ep.status === "completed" &&
+          compareEpisodes(ep, { season, episode }) < 0
+      )
+      .sort(compareEpisodes);
+    const anchor = earlierAnchors[earlierAnchors.length - 1];
+    if (anchor) {
+      for (const [catKey, catMeta] of Object.entries(show.episodeCatalog)) {
+        const [cs, ce] = catKey.split(":").map(Number);
+        if (
+          compareEpisodes({ season: cs, episode: ce }, anchor) > 0 &&
+          compareEpisodes({ season: cs, episode: ce }, { season, episode }) < 0 &&
+          !show.episodes[catKey]
+        ) {
+          show.episodes[catKey] = {
+            season: cs,
+            episode: ce,
+            name: catMeta.name || "",
+            status: "completed",
+            startedAt: now,
+            lastVisitedAt: now,
+            completedAt: now,
+            autoCompletedBy: epKey,
+            lastUrl: "",
+            lastDomain: domain
+          };
+          autoCompleted.push({ season: cs, episode: ce });
+        }
+      }
+      autoCompleted.sort(compareEpisodes);
+    }
   }
 
   show.currentEpisode = computeCurrentEpisode(show.episodes);
@@ -320,6 +413,7 @@ export function applyEpisodeVisit(
       episode,
       status: "watching",
       autoCompleted,
+      uncompletedPriorCount: countUncompletedPriorEpisodes(show, season, episode),
       historyId,
       mappedFromAbsolute: mapped.mappedFromAbsolute
     }
@@ -388,6 +482,103 @@ export function markEpisodeStatus(
   if (nextHistory.length > MAX_HISTORY_ITEMS) nextHistory.length = MAX_HISTORY_ITEMS;
 
   return { shows: nextShows, history: nextHistory, changed: true, historyId };
+}
+
+/**
+ * Bulk-marks all episodes prior to (season, episode) as "completed" (and optionally the target episode too).
+ * Fully reversible via a single undo snapshot in history.
+ */
+export function markPreviousEpisodesCompleted(
+  state,
+  canonicalId,
+  season,
+  episode,
+  { includeTarget = false, now = Date.now() } = {}
+) {
+  const nextShows = cloneDeep(state.shows || {});
+  const nextHistory = cloneDeep(state.history || []);
+  const show = nextShows[canonicalId];
+  if (!show) {
+    return {
+      shows: nextShows,
+      history: nextHistory,
+      changed: false,
+      completedCount: 0,
+      markedEpisodes: [],
+      historyId: null
+    };
+  }
+
+  const previousShowSnapshot = cloneDeep(show);
+  const candidates = listPriorEpisodes(show, season, episode, { includeTarget });
+  const targetKey = episodeKey(season, episode);
+  const markedEpisodes = [];
+
+  for (const item of candidates) {
+    const key = episodeKey(item.season, item.episode);
+    const existing = show.episodes[key];
+    if (existing?.status === "completed") continue;
+
+    show.episodes[key] = {
+      season: item.season,
+      episode: item.episode,
+      name: existing?.name || item.name || "",
+      status: "completed",
+      startedAt: existing?.startedAt || now,
+      lastVisitedAt: existing?.lastVisitedAt || now,
+      completedAt: now,
+      bulkCompletedBy: targetKey,
+      lastUrl: existing?.lastUrl || "",
+      lastDomain: existing?.lastDomain || ""
+    };
+    markedEpisodes.push({ season: item.season, episode: item.episode });
+  }
+
+  if (markedEpisodes.length === 0) {
+    return {
+      shows: nextShows,
+      history: nextHistory,
+      changed: false,
+      completedCount: 0,
+      markedEpisodes: [],
+      historyId: null
+    };
+  }
+
+  show.currentEpisode = computeCurrentEpisode(show.episodes);
+  show.lastWatchedAt = now;
+  nextShows[canonicalId] = show;
+
+  const historyId = `evt_${now}_${Math.random().toString(36).slice(2, 7)}`;
+  nextHistory.unshift({
+    id: historyId,
+    timestamp: now,
+    type: "bulk_completed_prior",
+    canonicalId,
+    showTitle: show.title,
+    season,
+    episode,
+    includeTarget: Boolean(includeTarget),
+    completedCount: markedEpisodes.length,
+    autoCompleted: markedEpisodes,
+    domain: "manual",
+    url: show.lastUrl || "",
+    undoSnapshot: {
+      wasNewShow: false,
+      upgradedFromLocalId: null,
+      previousShowSnapshot
+    }
+  });
+  if (nextHistory.length > MAX_HISTORY_ITEMS) nextHistory.length = MAX_HISTORY_ITEMS;
+
+  return {
+    shows: nextShows,
+    history: nextHistory,
+    changed: true,
+    completedCount: markedEpisodes.length,
+    markedEpisodes,
+    historyId
+  };
 }
 
 /**

@@ -233,6 +233,13 @@ button {
   color: var(--color-ink);
 }
 
+.btn[aria-pressed="true"] {
+  background-color: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+
 .btn-sm {
   min-height: 30px;
   padding: 0 var(--space-sm);
@@ -673,6 +680,13 @@ button {
 .season-tabs {
   display: flex;
   flex-wrap: wrap;
+  gap: var(--space-2xs);
+}
+
+.drawer-bulk-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2xs);
 }
 

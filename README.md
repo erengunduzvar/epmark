@@ -20,6 +20,7 @@ Farklı web sitelerinde izlediğiniz dizilerin hangi sezon ve bölümde kaldığ
   - API anahtarı gerektirmeyen ücretsiz **TVMaze API** üzerinden dizinin tekil kimliğini, alternatif adlarını (AKA — örn. *La Casa de Papel* / *Money Heist*, *Shingeki no Kyojin* / *Attack on Titan*) ve bölüm kataloğunu çeker.
   - Aynı diziyi farklı sitelerde farklı isim formatlarıyla izleseniz bile tek bir kayıt altında birleştirir.
   - Anime veya sezonsuz numaralandırmalarda (örn. `28. Bölüm`) TVMaze kataloğu üzerinden gerçek sezon/bölüme (`S02E03`) otomatik eşleme yapar.
+- **Öncekileri İzlenmiş Say (Ortadan Başlama):** Takip etmeyi unuttuğunuz bir diziyi ortasından açtığınızda (örn. `S03E05`), sayfa içi bildirimden veya panelden tek tıkla önceki tüm bölümleri bitirildi sayabilir, bölüm matrisinde **Buraya Kadar Bitir** / `Shift + Tıkla` kullanabilir veya Ayarlar'dan tam otomatik hale getirebilirsiniz (hepsi tek tıkla geri alınabilir).
 - **Popup + Kalıcı Yan Panel (Side Panel):** Hızlı kontrol için araç çubuğu açılır penceresi ve izlerken açık tutabileceğiniz Chrome Yan Paneli.
 - **Geri Al, Manuel Düzenleme & Yedekleme:** Sayfa içi bildirimden veya Geçmiş sekmesinden tek tıkla geri alma, sezon/bölüm matrisinden elle işaretleme, TVMaze yeniden eşleştirme, dizi birleştirme ve JSON dışa/içe aktarma.
 
@@ -31,7 +32,7 @@ Farklı web sitelerinde izlediğiniz dizilerin hangi sezon ve bölümde kaldığ
 
 ### Yöntem 1: GitHub Releases Üzerinden Kurulum (Önerilen)
 
-1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.0.0.zip`** dosyasını indirin.
+1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.1.0.zip`** dosyasını indirin.
 2. İndirdiğiniz ZIP dosyasına sağ tıklayıp **Tümünü Ayıkla (Extract All)** diyerek kalıcı bir klasöre çıkarın *(ör. `Belgeler\Epmark`)*.
    > **Not:** Eklentiyi yükledikten sonra bu klasörü silmeyin; Chrome eklentiyi bu klasörden çalıştırır.
 3. Chrome adres çubuğuna `chrome://extensions` yazıp **Enter**'a basın.

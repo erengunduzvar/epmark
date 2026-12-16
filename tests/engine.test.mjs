@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   applyEpisodeVisit,
   advanceToNextEpisode,
+  countUncompletedPriorEpisodes,
   markEpisodeStatus,
+  markPreviousEpisodesCompleted,
   mergeShows,
   rematchShow,
   undoHistoryEntry
@@ -194,4 +196,98 @@ test("manual advance, manual mark, mergeShows, and rematchShow work cleanly", ()
   });
   assert.equal(rem.shows["tvmaze:99"], undefined);
   assert.equal(rem.shows["tvmaze:100"].episodes["1:3"].status, "completed");
+});
+
+test("mid-series visit reports uncompletedPriorCount and markPreviousEpisodesCompleted catches up cleanly with undo", () => {
+  const catalog = {
+    "1:1": { name: "Pilot", abs: 1 },
+    "1:2": { name: "Ep 2", abs: 2 },
+    "1:3": { name: "S1 Finale", abs: 3 },
+    "2:1": { name: "S2 Premiere", abs: 4 },
+    "2:2": { name: "S2E2", abs: 5 },
+    "2:3": { name: "S2E3", abs: 6 }
+  };
+  let state = { shows: {}, history: [], settings: {} };
+  const r1 = makeResolution("tvmaze:500", "Lost", catalog);
+
+  // User forgot to track earlier episodes and opens S02E02 directly
+  const visit = applyEpisodeVisit(
+    state,
+    { showTitle: "Lost", season: 2, episode: 2, seasonExplicit: true, url: "https://a.com/s2e2", hostname: "a.com" },
+    r1,
+    { now: 1000 }
+  );
+  state = { ...state, shows: visit.shows, history: visit.history };
+  assert.equal(visit.event.uncompletedPriorCount, 4);
+  assert.equal(countUncompletedPriorEpisodes(state.shows["tvmaze:500"], 2, 2), 4);
+
+  // One-click "Öncekileri Bitir" marks S01E01..S02E01 completed, keeps S02E02 watching
+  const bulk = markPreviousEpisodesCompleted(state, "tvmaze:500", 2, 2, { includeTarget: false, now: 2000 });
+  state = { ...state, shows: bulk.shows, history: bulk.history };
+  assert.equal(bulk.changed, true);
+  assert.equal(bulk.completedCount, 4);
+  assert.equal(state.shows["tvmaze:500"].episodes["1:1"].status, "completed");
+  assert.equal(state.shows["tvmaze:500"].episodes["1:2"].status, "completed");
+  assert.equal(state.shows["tvmaze:500"].episodes["1:3"].status, "completed");
+  assert.equal(state.shows["tvmaze:500"].episodes["2:1"].status, "completed");
+  assert.equal(state.shows["tvmaze:500"].episodes["2:2"].status, "watching");
+  assert.equal(state.shows["tvmaze:500"].episodes["2:3"], undefined);
+  assert.equal(countUncompletedPriorEpisodes(state.shows["tvmaze:500"], 2, 2), 0);
+
+  // Undo reverts all 4 bulk-completed episodes cleanly
+  const undone = undoHistoryEntry(state, bulk.historyId);
+  assert.equal(undone.undone, true);
+  assert.equal(undone.shows["tvmaze:500"].episodes["1:1"], undefined);
+  assert.equal(undone.shows["tvmaze:500"].episodes["2:1"], undefined);
+  assert.equal(undone.shows["tvmaze:500"].episodes["2:2"].status, "watching");
+
+  // "Buraya Kadar Bitir" (includeTarget=true) marks S01E01..S02E02 including S02E02
+  const upTo = markPreviousEpisodesCompleted(undone, "tvmaze:500", 2, 2, { includeTarget: true, now: 3000 });
+  assert.equal(upTo.changed, true);
+  assert.equal(upTo.completedCount, 5);
+  assert.equal(upTo.shows["tvmaze:500"].episodes["2:2"].status, "completed");
+});
+
+test("autoMarkPriorEpisodes setting automatically completes all prior episodes on first mid-series visit", () => {
+  const catalog = {
+    "1:1": { name: "Ep 1", abs: 1 },
+    "1:2": { name: "Ep 2", abs: 2 },
+    "2:1": { name: "S2E1", abs: 3 },
+    "2:2": { name: "S2E2", abs: 4 }
+  };
+  const state = { shows: {}, history: [], settings: { autoMarkPriorEpisodes: true } };
+  const r1 = makeResolution("tvmaze:501", "Dark", catalog);
+
+  const visit = applyEpisodeVisit(
+    state,
+    { showTitle: "Dark", season: 2, episode: 2, seasonExplicit: true, url: "https://a.com/s2e2", hostname: "a.com" },
+    r1,
+    { now: 1000 }
+  );
+  assert.equal(visit.event.uncompletedPriorCount, 0);
+  assert.equal(visit.event.autoCompleted.length, 3);
+  assert.equal(visit.shows["tvmaze:501"].episodes["1:1"].status, "completed");
+  assert.equal(visit.shows["tvmaze:501"].episodes["1:2"].status, "completed");
+  assert.equal(visit.shows["tvmaze:501"].episodes["2:1"].status, "completed");
+  assert.equal(visit.shows["tvmaze:501"].episodes["2:2"].status, "watching");
+});
+
+test("markPreviousEpisodesCompleted falls back to 1..(episode-1) for offline shows without catalog", () => {
+  let state = { shows: {}, history: [], settings: {} };
+  const r1 = makeResolution("local:offline-show", "Offline Show", {});
+  const visit = applyEpisodeVisit(
+    state,
+    { showTitle: "Offline Show", season: 1, episode: 4, seasonExplicit: true, url: "https://a.com/4", hostname: "a.com" },
+    r1,
+    { now: 1000 }
+  );
+  state = { ...state, shows: visit.shows, history: visit.history };
+  assert.equal(visit.event.uncompletedPriorCount, 3);
+
+  const bulk = markPreviousEpisodesCompleted(state, "local:offline-show", 1, 4, { includeTarget: false, now: 2000 });
+  assert.equal(bulk.completedCount, 3);
+  assert.equal(bulk.shows["local:offline-show"].episodes["1:1"].status, "completed");
+  assert.equal(bulk.shows["local:offline-show"].episodes["1:2"].status, "completed");
+  assert.equal(bulk.shows["local:offline-show"].episodes["1:3"].status, "completed");
+  assert.equal(bulk.shows["local:offline-show"].episodes["1:4"].status, "watching");
 });

@@ -2,7 +2,12 @@
  * Epmark Shared UI Application Shell (drives both Popup and Side Panel).
  */
 
-import { episodeKey, formatEpisodeCode, getShowStats } from "../core/engine.js";
+import {
+  countUncompletedPriorEpisodes,
+  episodeKey,
+  formatEpisodeCode,
+  getShowStats
+} from "../core/engine.js";
 import { h, icon } from "./icons.js";
 import { openSettingsDialog } from "./dialogs.js";
 import { buildHistoryView, buildShowCard, buildSitesView, filterShows } from "./views.js";
@@ -14,6 +19,7 @@ const uiState = {
   filter: "all",
   searchQuery: "",
   expandedShows: new Set(),
+  markUpToModeShows: new Set(),
   selectedSeasons: new Map(),
   editingSelectorDomain: null,
   banner: null,
@@ -24,6 +30,7 @@ const uiState = {
     settings: {
       showInPageToast: true,
       autoCompleteGapEpisodes: false,
+      autoMarkPriorEpisodes: false,
       trackingPaused: false
     }
   },
@@ -275,6 +282,7 @@ function buildContextStrip() {
     const liveShow = uiState.data.shows[det.canonicalId];
     const epRecord = liveShow.episodes?.[episodeKey(det.season, det.episode)];
     const isCompleted = epRecord?.status === "completed";
+    const priorCount = countUncompletedPriorEpisodes(liveShow, det.season, det.episode);
 
     return h(
       "div",
@@ -292,6 +300,30 @@ function buildContextStrip() {
       h(
         "div",
         { className: "context-actions" },
+        priorCount > 0
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm",
+                title: `${epCode} \u00f6ncesindeki ${priorCount} b\u00f6l\u00fcm\u00fc bitirildi i\u015faretle`,
+                onClick: async () => {
+                  const res = await sendMsg({
+                    type: "MARK_PRIOR_COMPLETED",
+                    canonicalId: det.canonicalId,
+                    season: det.season,
+                    episode: det.episode,
+                    includeTarget: false
+                  });
+                  if (res.changed) {
+                    setBanner(`${res.completedCount} \u00f6nceki b\u00f6l\u00fcm bitirildi i\u015faretlendi.`, "success");
+                  }
+                  await refreshData();
+                }
+              },
+              `\u00d6ncekileri Bitir (${priorCount})`
+            )
+          : null,
         !isCompleted
           ? h(
               "button",

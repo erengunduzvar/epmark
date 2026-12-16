@@ -12,6 +12,7 @@ import {
   advanceToNextEpisode,
   applyEpisodeVisit,
   markEpisodeStatus,
+  markPreviousEpisodesCompleted,
   mergeShows,
   rematchShow,
   undoHistoryEntry
@@ -537,6 +538,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               message.status
             );
             await saveStatePatch({ shows: res.shows, history: res.history });
+            return res;
+          });
+          sendResponse({ ok: true, ...updated });
+          return;
+        }
+
+        case "MARK_PRIOR_COMPLETED": {
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = markPreviousEpisodesCompleted(
+              state,
+              message.canonicalId,
+              Number(message.season),
+              Number(message.episode),
+              { includeTarget: Boolean(message.includeTarget) }
+            );
+            if (res.changed) {
+              await saveStatePatch({ shows: res.shows, history: res.history });
+            }
             return res;
           });
           sendResponse({ ok: true, ...updated });

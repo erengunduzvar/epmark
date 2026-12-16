@@ -9,6 +9,7 @@ import { normalizeDomain } from "./normalize.js";
 export const DEFAULT_SETTINGS = {
   showInPageToast: true,
   autoCompleteGapEpisodes: false,
+  autoMarkPriorEpisodes: false,
   trackingPaused: false
 };
 

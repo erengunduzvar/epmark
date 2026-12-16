@@ -3,6 +3,7 @@
  */
 
 import {
+  countUncompletedPriorEpisodes,
   episodeKey,
   formatEpisodeCode,
   formatEpisodeLabelTr,
@@ -224,6 +225,56 @@ export function buildShowCard(show, allShows, ctx) {
       )
     );
 
+    const isMarkUpToMode = uiState.markUpToModeShows.has(show.canonicalId);
+    const priorCount = cur ? countUncompletedPriorEpisodes(show, cur.season, cur.episode) : 0;
+
+    const bulkRow = h(
+      "div",
+      { className: "drawer-bulk-row" },
+      cur && priorCount > 0
+        ? h(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-success btn-sm",
+              onClick: async () => {
+                const res = await sendMsg({
+                  type: "MARK_PRIOR_COMPLETED",
+                  canonicalId: show.canonicalId,
+                  season: cur.season,
+                  episode: cur.episode,
+                  includeTarget: false
+                });
+                if (res.changed) {
+                  setBanner(
+                    `${formatEpisodeCode(cur.season, cur.episode)} \u00f6ncesi ${res.completedCount} b\u00f6l\u00fcm bitirildi i\u015faretlendi.`,
+                    "success"
+                  );
+                }
+                await refreshData();
+              }
+            },
+            icon("check", 13),
+            `${formatEpisodeCode(cur.season, cur.episode)} \u00d6ncesini Bitir (${priorCount})`
+          )
+        : null,
+      h(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-sm",
+          "aria-pressed": String(isMarkUpToMode),
+          title: "Etkinle\u015ftirip herhangi bir b\u00f6l\u00fcme t\u0131klayarak o b\u00f6l\u00fcme kadar t\u00fcm\u00fcn\u00fc bitirildi say\u0131n",
+          onClick: () => {
+            if (isMarkUpToMode) uiState.markUpToModeShows.delete(show.canonicalId);
+            else uiState.markUpToModeShows.add(show.canonicalId);
+            render();
+          }
+        },
+        isMarkUpToMode ? "B\u00f6l\u00fcm Se\u00e7in..." : "Buraya Kadar Bitir"
+      )
+    );
+
     const grid = h(
       "div",
       { className: "episode-grid" },
@@ -239,10 +290,30 @@ export function buildShowCard(show, allShows, ctx) {
           {
             type: "button",
             className: "ep-cell",
-            title: label,
+            title: isMarkUpToMode
+              ? `${label} (T\u0131kla: buraya kadar t\u00fcm b\u00f6l\u00fcmleri bitirildi say)`
+              : `${label} (Shift+T\u0131kla: buraya kadar bitirildi say)`,
             "aria-label": `${label} (${st === "completed" ? "bitirildi" : st === "watching" ? "izleniyor" : "izlenmedi"})`,
             dataset: { status: st },
-            onClick: async () => {
+            onClick: async (e) => {
+              if (isMarkUpToMode || e.shiftKey) {
+                uiState.markUpToModeShows.delete(show.canonicalId);
+                const res = await sendMsg({
+                  type: "MARK_PRIOR_COMPLETED",
+                  canonicalId: show.canonicalId,
+                  season: activeSeasonObj.season,
+                  episode: epItem.episode,
+                  includeTarget: true
+                });
+                if (res.changed) {
+                  setBanner(
+                    `${formatEpisodeCode(activeSeasonObj.season, epItem.episode)} dahil ${res.completedCount} b\u00f6l\u00fcm bitirildi i\u015faretlendi.`,
+                    "success"
+                  );
+                }
+                await refreshData();
+                return;
+              }
               await sendMsg({
                 type: "MARK_EPISODE_STATUS",
                 canonicalId: show.canonicalId,
@@ -264,8 +335,19 @@ export function buildShowCard(show, allShows, ctx) {
       "div",
       { className: "drawer" },
       seasonTabs,
+      bulkRow,
       grid,
-      h("div", { className: "drawer-legend" }, h("span", {}, "T\u0131kla: \u0130zleniyor \u2192 Bitirildi \u2192 Temizle")),
+      h(
+        "div",
+        { className: "drawer-legend" },
+        h(
+          "span",
+          {},
+          isMarkUpToMode
+            ? "Bir b\u00f6l\u00fcme t\u0131kla: 1. b\u00f6l\u00fcmden se\u00e7ti\u011fin yere kadar tamam\u0131 bitirildi say\u0131l\u0131r"
+            : "T\u0131kla: \u0130zleniyor \u2192 Bitirildi \u2192 Temizle \u00b7 Shift+T\u0131kla: Buraya kadar bitir"
+        )
+      ),
       h(
         "div",
         { className: "drawer-tools" },
@@ -618,6 +700,11 @@ function describeHistoryItem(item) {
   if (item.type === "manual_completed") return `${code} elle bitirildi i\u015faretlendi`;
   if (item.type === "manual_watching") return `${code} elle izleniyor i\u015faretlendi`;
   if (item.type === "manual_cleared") return `${code} kayd\u0131 temizlendi`;
+  if (item.type === "bulk_completed_prior") {
+    return item.includeTarget
+      ? `${code} dahil ${item.completedCount || item.autoCompleted?.length || 0} b\u00f6l\u00fcm bitirildi i\u015faretlendi`
+      : `${code} \u00f6ncesi ${item.completedCount || item.autoCompleted?.length || 0} b\u00f6l\u00fcm bitirildi i\u015faretlendi`;
+  }
   if (item.type === "shows_merged") return `"${item.mergedFromTitle || ""}" kayd\u0131yla birle\u015ftirildi`;
   return code;
 }
