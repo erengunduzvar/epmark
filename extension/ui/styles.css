@@ -1188,6 +1188,12 @@ dialog::backdrop {
   border-color: var(--color-rule-strong);
 }
 
+.chat-msg.is-deleted {
+  opacity: 0.72;
+  background-color: var(--color-paper-2);
+  border-style: dashed;
+}
+
 .chat-msg-head {
   display: flex;
   align-items: baseline;
@@ -1244,12 +1250,70 @@ dialog::backdrop {
   color: var(--color-ink);
 }
 
+.chat-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: var(--rule-hair) solid transparent;
+  background-color: transparent;
+  color: var(--color-muted);
+  transition: color var(--dur-micro) var(--ease-out),
+    background-color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out);
+}
+
+.chat-del-btn:hover:not(:disabled) {
+  color: var(--color-danger);
+  background-color: var(--color-danger-soft);
+  border-color: var(--color-danger-border);
+}
+
+.chat-del-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .chat-msg-text {
   margin: 0;
   font-size: 13px;
   line-height: 1.45;
   color: var(--color-ink);
   overflow-wrap: anywhere;
+}
+
+.chat-msg-deleted {
+  margin: 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--color-muted);
+}
+
+.chat-identity-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3xs);
+  flex: 0 0 auto;
+}
+
+.chat-blocked-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-well);
+  background-color: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+}
+
+.blocked-user-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
 }
 
 .chat-spoiler-cover {

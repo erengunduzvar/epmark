@@ -87,7 +87,17 @@ export function openConfirmDeleteDialog(showTitle) {
   });
 }
 
-export function openSettingsDialog({ settings, relays = [], onUpdateSettings, onUpdateRelays, onExport, onImport }) {
+export function openSettingsDialog({
+  settings,
+  relays = [],
+  mutedPubkeys = [],
+  blockedUsers = {},
+  onUpdateSettings,
+  onUpdateRelays,
+  onUnblockUser,
+  onExport,
+  onImport
+}) {
   const toastCheck = h("input", {
     type: "checkbox",
     id: "set-toast",
@@ -113,6 +123,15 @@ export function openSettingsDialog({ settings, relays = [], onUpdateSettings, on
   });
   priorCheck.addEventListener("change", () => {
     onUpdateSettings({ autoMarkPriorEpisodes: priorCheck.checked });
+  });
+
+  const chatMuteCheck = h("input", {
+    type: "checkbox",
+    id: "set-chat-mute",
+    checked: Boolean(settings.chatMuted)
+  });
+  chatMuteCheck.addEventListener("change", () => {
+    onUpdateSettings({ chatMuted: chatMuteCheck.checked });
   });
 
   const fileInput = h("input", {
@@ -185,6 +204,64 @@ export function openSettingsDialog({ settings, relays = [], onUpdateSettings, on
         )
       )
     ),
+    h(
+      "label",
+      { className: "setting-row", for: "set-chat-mute" },
+      chatMuteCheck,
+      h(
+        "div",
+        {},
+        h("div", { className: "setting-title" }, "B\u00f6l\u00fcm sohbetini sessize al"),
+        h(
+          "div",
+          { className: "setting-desc" },
+          "Nostr r\u00f6le ba\u011flant\u0131lar\u0131n\u0131 kapat\u0131r ve sohbeti devre d\u0131\u015f\u0131 b\u0131rak\u0131r. B\u00f6l\u00fcm takibi etkilenmez."
+        )
+      )
+    ),
+    (() => {
+      const blockedWrap = h("div", {
+        style: "padding-top:10px;padding-bottom:8px;border-bottom:var(--rule-hair) solid var(--color-rule);display:flex;flex-direction:column;gap:6px;"
+      });
+      const renderBlockedList = (pubkeys, metaMap) => {
+        if (!pubkeys || pubkeys.length === 0) {
+          blockedWrap.style.display = "none";
+          blockedWrap.replaceChildren();
+          return;
+        }
+        blockedWrap.style.display = "flex";
+        blockedWrap.replaceChildren(
+          h("div", { className: "setting-title" }, `Engellenen Kullan\u0131c\u0131lar (${pubkeys.length})`),
+          ...pubkeys.map((pk) => {
+            const nick = metaMap?.[pk]?.nick || `Kullan\u0131c\u0131`;
+            return h(
+              "div",
+              { className: "blocked-user-row" },
+              h(
+                "span",
+                { className: "field-hint", style: "color:var(--color-ink-2);" },
+                `${nick} (#${pk.slice(0, 6)})`
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm",
+                  onClick: async () => {
+                    if (!onUnblockUser) return;
+                    const res = await onUnblockUser(pk);
+                    renderBlockedList(res.mutedPubkeys || [], res.blockedUsers || {});
+                  }
+                },
+                "Engeli Kald\u0131r"
+              )
+            );
+          })
+        );
+      };
+      renderBlockedList(mutedPubkeys, blockedUsers);
+      return blockedWrap;
+    })(),
     h(
       "div",
       { style: "padding-top:10px;display:flex;flex-direction:column;gap:8px;" },

@@ -10,10 +10,22 @@ import { formatEpisodeCode } from "../core/engine.js";
 import { formatRelativeTime, h, icon } from "./icons.js";
 
 export class ChatController {
-  constructor({ sendMsg, getShows, getActiveTab, setBanner, isPopup }) {
+  constructor({
+    sendMsg,
+    getShows,
+    getActiveTab,
+    getSettings = () => ({}),
+    getBlockedUsers = () => ({ mutedPubkeys: [], blockedUsers: {} }),
+    refreshData = async () => {},
+    setBanner,
+    isPopup
+  }) {
     this.sendMsg = sendMsg;
     this.getShows = getShows;
     this.getActiveTab = getActiveTab;
+    this.getSettings = getSettings;
+    this.getBlockedUsers = getBlockedUsers;
+    this.refreshData = refreshData;
     this.setBanner = setBanner;
     this.isPopup = isPopup;
 
@@ -21,6 +33,8 @@ export class ChatController {
     this.identity = null;
     this.relays = [];
     this.mutedPubkeys = new Set();
+    this.blockedUsers = {};
+    this.showBlockedPanel = false;
     this.revealedSpoilers = new Set();
     this.expandedBlockId = null;
     this.editingNick = false;
@@ -87,6 +101,7 @@ export class ChatController {
     this.identity = cfg.identity;
     this.relays = cfg.relays;
     this.mutedPubkeys = new Set(cfg.mutedPubkeys || []);
+    this.blockedUsers = cfg.blockedUsers || {};
 
     if (!this.client) {
       this.client = new EpisodeChatClient({
@@ -115,6 +130,21 @@ export class ChatController {
   disconnect() {
     if (this.client) {
       this.client.leaveRoom();
+    }
+  }
+
+  isChatMuted() {
+    return Boolean(this.getSettings()?.chatMuted);
+  }
+
+  syncBlockedState(mutedPubkeys = [], blockedUsers = {}) {
+    this.mutedPubkeys = new Set(mutedPubkeys || []);
+    this.blockedUsers = blockedUsers || {};
+    if (this.mutedPubkeys.size === 0) {
+      this.showBlockedPanel = false;
+    }
+    if (this.client) {
+      this.updateLiveRegions(this.client.getSnapshot());
     }
   }
 
@@ -178,7 +208,8 @@ export class ChatController {
     const relayTone =
       snapshot.connectedRelays > 0 ? "badge-completed" : "badge-warn";
 
-    const peerNames = snapshot.activePeers
+    const visiblePeers = snapshot.activePeers.filter((p) => !this.mutedPubkeys.has(p.pubkey));
+    const peerNames = visiblePeers
       .map((p) => (p.isSelf ? `${p.nick} (sen)` : p.nick))
       .join(", ");
 
@@ -192,7 +223,7 @@ export class ChatController {
         h(
           "span",
           { className: "badge badge-watching", title: peerNames },
-          `${snapshot.activePeers.length} aktif izleyici`
+          `${visiblePeers.length} aktif izleyici`
         ),
         h(
           "span",
@@ -239,27 +270,60 @@ export class ChatController {
       const shortId = block.id.slice(0, 8);
       const shortPrev = block.prevHash.slice(0, 8);
       const isInspected = this.expandedBlockId === block.id;
-      const isHiddenSpoiler = block.spoiler && !this.revealedSpoilers.has(block.id);
+      const isDeleted = Boolean(block.deleted);
+      const isHiddenSpoiler = !isDeleted && block.spoiler && !this.revealedSpoilers.has(block.id);
 
       const linkLabel =
         block.linkStatus === "genesis"
           ? "Genesis #1"
           : `Blok #${block.height}`;
 
-      const msgBody = isHiddenSpoiler
-        ? h(
-            "button",
-            {
-              type: "button",
-              className: "chat-spoiler-cover",
-              onClick: () => {
-                this.revealedSpoilers.add(block.id);
-                this.renderMessagesInto(container, this.client.getSnapshot());
-              }
-            },
-            "Spoiler i\u00e7erik \u2014 g\u00f6rmek i\u00e7in t\u0131kla"
-          )
-        : h("p", { className: "chat-msg-text" }, block.text);
+      const handleDelete = async (btnEl) => {
+        if (!this.client || isDeleted) return;
+        if (btnEl) btnEl.disabled = true;
+        try {
+          await this.client.deleteMessage(block.id);
+          if (this.expandedBlockId === block.id) this.expandedBlockId = null;
+        } catch (err) {
+          if (btnEl) btnEl.disabled = false;
+          this.setBanner(err?.message || "Mesaj silinemedi.", "error");
+        }
+      };
+
+      const handleBlockUser = async (btnEl) => {
+        if (btnEl) btnEl.disabled = true;
+        try {
+          const res = await this.sendMsg({
+            type: "TOGGLE_MUTE_PUBKEY",
+            pubkey: block.pubkey,
+            nick: block.nick
+          });
+          this.syncBlockedState(res.mutedPubkeys, res.blockedUsers);
+          this.expandedBlockId = null;
+          this.setBanner(`${block.nick} engellendi.`, "info");
+          await this.refreshData();
+        } catch (err) {
+          if (btnEl) btnEl.disabled = false;
+          this.setBanner(err?.message || "Kullan\u0131c\u0131 engellenemedi.", "error");
+        }
+      };
+
+      const msgBody = isDeleted
+        ? h("p", { className: "chat-msg-deleted" }, "Bu mesaj yazar taraf\u0131ndan silindi (NIP-09)")
+        : isHiddenSpoiler
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "chat-spoiler-cover",
+                onClick: () => {
+                  this.revealedSpoilers.add(block.id);
+                  this.renderMessagesInto(container, this.client.getSnapshot());
+                }
+              },
+              "Spoiler i\u00e7erik \u2014 g\u00f6rmek i\u00e7in t\u0131kla"
+            )
+          : h("p", { className: "chat-msg-text" }, block.text);
 
       const inspectPanel = isInspected
         ? h(
@@ -268,6 +332,19 @@ export class ChatController {
             h("div", {}, `Blok Hash: ${block.id.slice(0, 24)}... (${block.powBits}-bit PoW)`),
             h("div", {}, `\u00d6nceki Blok: ${block.prevHash.slice(0, 24)}...`),
             h("div", {}, `Yazar Anahtar\u0131: ${block.pubkey.slice(0, 24)}... (Schnorr do\u011fruland\u0131)`),
+            isMine && !isDeleted
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-danger btn-sm",
+                    style: "margin-top:4px;",
+                    onClick: (e) => handleDelete(e.currentTarget)
+                  },
+                  icon("trash", 12),
+                  "Mesaj\u0131 Sil (NIP-09)"
+                )
+              : null,
             !isMine
               ? h(
                   "button",
@@ -275,17 +352,10 @@ export class ChatController {
                     type: "button",
                     className: "btn btn-danger btn-sm",
                     style: "margin-top:4px;",
-                    onClick: async () => {
-                      const res = await this.sendMsg({
-                        type: "TOGGLE_MUTE_PUBKEY",
-                        pubkey: block.pubkey
-                      });
-                      this.mutedPubkeys = new Set(res.mutedPubkeys || []);
-                      this.expandedBlockId = null;
-                      this.renderMessagesInto(container, this.client.getSnapshot());
-                    }
+                    onClick: (e) => handleBlockUser(e.currentTarget)
                   },
-                  "Bu Anahtar\u0131 Sessize Al"
+                  icon("ban", 12),
+                  "Kullan\u0131c\u0131y\u0131 Engelle"
                 )
               : null
           )
@@ -294,7 +364,7 @@ export class ChatController {
       return h(
         "article",
         {
-          className: `chat-msg ${isMine ? "is-mine" : ""}`
+          className: `chat-msg ${isMine ? "is-mine" : ""} ${isDeleted ? "is-deleted" : ""}`
         },
         h(
           "div",
@@ -308,6 +378,32 @@ export class ChatController {
           h(
             "div",
             { className: "chat-msg-meta" },
+            isMine && !isDeleted
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "chat-del-btn",
+                    title: "Bu mesaj\u0131 sil (NIP-09)",
+                    "aria-label": "Bu mesaj\u0131 sil",
+                    onClick: (e) => handleDelete(e.currentTarget)
+                  },
+                  icon("trash", 12)
+                )
+              : null,
+            !isMine
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "chat-del-btn",
+                    title: `${block.nick} kullan\u0131c\u0131s\u0131n\u0131 engelle`,
+                    "aria-label": `${block.nick} kullan\u0131c\u0131s\u0131n\u0131 engelle`,
+                    onClick: (e) => handleBlockUser(e.currentTarget)
+                  },
+                  icon("ban", 12)
+                )
+              : null,
             h(
               "button",
               {
@@ -334,6 +430,36 @@ export class ChatController {
   }
 
   buildView(rerenderShell) {
+    const blockedSnapshot = this.getBlockedUsers();
+    this.mutedPubkeys = new Set(blockedSnapshot.mutedPubkeys || []);
+    this.blockedUsers = blockedSnapshot.blockedUsers || {};
+
+    if (this.isChatMuted()) {
+      this.disconnect();
+      return h(
+        "div",
+        { className: "empty-state" },
+        h("h2", { className: "empty-title" }, "B\u00f6l\u00fcm sohbeti sessize al\u0131nd\u0131"),
+        h(
+          "p",
+          { className: "empty-text" },
+          "Nostr r\u00f6le ba\u011flant\u0131lar\u0131 kapal\u0131. Dizi ve b\u00f6l\u00fcm takibiniz arka planda normal \u015fekilde devam eder."
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            onClick: async () => {
+              await this.sendMsg({ type: "UPDATE_SETTINGS", patch: { chatMuted: false } });
+              await this.refreshData();
+            }
+          },
+          "Sohbeti A\u00e7"
+        )
+      );
+    }
+
     const showsMap = this.getShows();
     const showsList = Object.values(showsMap || {}).sort(
       (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
@@ -475,22 +601,89 @@ export class ChatController {
           { className: "chat-identity-bar" },
           h(
             "span",
-            { className: "field-hint" },
+            { className: "field-hint", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" },
             `Kimlik: ${this.identity?.nick || "..."} (${pubShort})`
           ),
           h(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              onClick: () => {
-                this.editingNick = true;
-                rerenderShell();
-              }
-            },
-            "Ad\u0131 D\u00fczenle"
+            "div",
+            { className: "chat-identity-actions" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm",
+                onClick: () => {
+                  this.editingNick = true;
+                  rerenderShell();
+                }
+              },
+              "Ad\u0131 D\u00fczenle"
+            ),
+            this.mutedPubkeys.size > 0
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-ghost btn-sm",
+                    "aria-pressed": String(this.showBlockedPanel),
+                    title: "Engellenen kullan\u0131c\u0131lar\u0131 y\u00f6net",
+                    onClick: () => {
+                      this.showBlockedPanel = !this.showBlockedPanel;
+                      rerenderShell();
+                    }
+                  },
+                  icon("ban", 12),
+                  `${this.mutedPubkeys.size}`
+                )
+              : null,
+            h(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm",
+                title: "Sohbeti sessize al ve r\u00f6le ba\u011flant\u0131s\u0131n\u0131 kapat",
+                onClick: async () => {
+                  this.disconnect();
+                  await this.sendMsg({ type: "UPDATE_SETTINGS", patch: { chatMuted: true } });
+                  await this.refreshData();
+                }
+              },
+              icon("mute", 13),
+              "Sessize Al"
+            )
           )
         );
+
+    const blockedPanel =
+      this.showBlockedPanel && this.mutedPubkeys.size > 0
+        ? h(
+            "div",
+            { className: "chat-blocked-panel" },
+            h("div", { className: "field-label", style: "margin:0;" }, "Engellenen Kullan\u0131c\u0131lar"),
+            ...Array.from(this.mutedPubkeys).map((pk) => {
+              const nick = this.blockedUsers?.[pk]?.nick || "Kullan\u0131c\u0131";
+              return h(
+                "div",
+                { className: "blocked-user-row" },
+                h("span", { className: "field-hint", style: "color:var(--color-ink-2);" }, `${nick} (#${pk.slice(0, 6)})`),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-sm",
+                    onClick: async () => {
+                      const res = await this.sendMsg({ type: "TOGGLE_MUTE_PUBKEY", pubkey: pk });
+                      this.syncBlockedState(res.mutedPubkeys, res.blockedUsers);
+                      this.setBanner(`${nick} engeli kald\u0131r\u0131ld\u0131.`, "info");
+                      await this.refreshData();
+                    }
+                  },
+                  "Engeli Kald\u0131r"
+                )
+              );
+            })
+          )
+        : null;
 
     const statusStrip = h("div", { className: "chat-status-wrap" });
     const stream = h("div", {
@@ -591,6 +784,7 @@ export class ChatController {
       ),
       statusStrip,
       identityRow,
+      blockedPanel,
       stream,
       composer
     );

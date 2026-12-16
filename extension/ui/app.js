@@ -29,10 +29,13 @@ const uiState = {
     shows: {},
     history: [],
     chatRelays: [],
+    mutedPubkeys: [],
+    blockedUsers: {},
     settings: {
       showInPageToast: true,
       autoCompleteGapEpisodes: false,
       autoMarkPriorEpisodes: false,
+      chatMuted: false,
       trackingPaused: false
     }
   },
@@ -56,6 +59,12 @@ const chatController = new ChatController({
   sendMsg,
   getShows: () => uiState.data.shows || {},
   getActiveTab: () => uiState.activeTab,
+  getSettings: () => uiState.data.settings || {},
+  getBlockedUsers: () => ({
+    mutedPubkeys: uiState.data.mutedPubkeys || [],
+    blockedUsers: uiState.data.blockedUsers || {}
+  }),
+  refreshData,
   setBanner,
   isPopup
 });
@@ -180,9 +189,20 @@ function buildHeader() {
           openSettingsDialog({
             settings: uiState.data.settings,
             relays: uiState.data.chatRelays || [],
+            mutedPubkeys: uiState.data.mutedPubkeys || [],
+            blockedUsers: uiState.data.blockedUsers || {},
             onUpdateSettings: async (patch) => {
+              if (patch.chatMuted) {
+                chatController.disconnect();
+              }
               await sendMsg({ type: "UPDATE_SETTINGS", patch });
               await refreshData();
+            },
+            onUnblockUser: async (pubkey) => {
+              const res = await sendMsg({ type: "TOGGLE_MUTE_PUBKEY", pubkey });
+              chatController.syncBlockedState(res.mutedPubkeys, res.blockedUsers);
+              await refreshData();
+              return res;
             },
             onUpdateRelays: async (relayList) => {
               const res = await sendMsg({ type: "UPDATE_CHAT_RELAYS", relays: relayList });
