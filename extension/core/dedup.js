@@ -6,6 +6,7 @@
 
 import { canonicalKey, normalizeTitle, slugify, titleSimilarity } from "./normalize.js";
 import { resolveShowWithTvMaze } from "./tvmaze.js";
+import { resolveMovieWithItunes } from "./movie-api.js";
 
 const FUZZY_MATCH_THRESHOLD = 0.86;
 const API_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -252,6 +253,179 @@ export async function resolveCanonicalShow(
       totalEpisodes: 0,
       episodeCatalog: {},
       catalogFetchedAt: null
+    },
+    resolvedVia: "local-new",
+    cacheUpdate
+  };
+}
+
+/**
+ * 4-Layer Canonical Movie Identity & Anti-Duplication resolver.
+ * Uses local exact/alias -> iTunes API cache -> iTunes Search API -> local fuzzy -> local-movie fallback.
+ */
+export async function resolveCanonicalMovie(
+  rawTitle,
+  {
+    moviesMap = {},
+    apiCache = {},
+    yearHint = null,
+    posterUrl = "",
+    fetchImpl = globalThis.fetch,
+    allowNetwork = true,
+    now = Date.now()
+  } = {}
+) {
+  const cleanedTitle = String(rawTitle || "").trim();
+  const norm = normalizeTitle(cleanedTitle);
+
+  // Layer 1: Local exact/alias hit
+  const localExact = findLocalExactMatch(moviesMap, cleanedTitle);
+  if (localExact && localExact.itunesId) {
+    return {
+      canonicalId: localExact.canonicalId,
+      existingMovie: localExact,
+      upgradeFromLocalId: null,
+      metadata: {
+        ...localExact,
+        posterUrl: localExact.posterUrl || posterUrl || null,
+        aliases: mergeAliases(localExact.aliases, [cleanedTitle])
+      },
+      resolvedVia: "local-exact",
+      cacheUpdate: null
+    };
+  }
+
+  // Layer 2: iTunes cache or live search
+  const cacheKey = `movie:${yearHint ? `${norm}:${yearHint}` : norm}`;
+  const cached = apiCache?.[cacheKey];
+  let itunesMeta = null;
+  let resolvedVia = "local-new";
+  let cacheUpdate = null;
+
+  if (cached && now - (cached.cachedAt || 0) < API_CACHE_TTL_MS) {
+    itunesMeta = cached.data || null;
+    if (itunesMeta) resolvedVia = "itunes-cache";
+  } else if (allowNetwork && norm) {
+    try {
+      itunesMeta = await resolveMovieWithItunes(cleanedTitle, { yearHint, fetchImpl });
+      cacheUpdate = {
+        key: cacheKey,
+        entry: {
+          cachedAt: now,
+          data: itunesMeta
+        }
+      };
+      if (itunesMeta) resolvedVia = "itunes-api";
+    } catch {
+      itunesMeta = null;
+    }
+  }
+
+  if (itunesMeta) {
+    const existingById =
+      moviesMap[itunesMeta.canonicalId] ||
+      Object.values(moviesMap).find((m) => m.itunesId && m.itunesId === itunesMeta.itunesId) ||
+      null;
+
+    if (existingById) {
+      return {
+        canonicalId: existingById.canonicalId,
+        existingMovie: existingById,
+        upgradeFromLocalId: null,
+        metadata: {
+          ...existingById,
+          ...itunesMeta,
+          posterUrl: itunesMeta.posterUrl || existingById.posterUrl || posterUrl || null,
+          aliases: mergeAliases(existingById.aliases, [...itunesMeta.aliases, cleanedTitle])
+        },
+        resolvedVia,
+        cacheUpdate
+      };
+    }
+
+    const localToUpgrade =
+      (localExact && !localExact.itunesId ? localExact : null) ||
+      findLocalFuzzyMatch(moviesMap, itunesMeta.title);
+
+    if (localToUpgrade && !localToUpgrade.itunesId) {
+      return {
+        canonicalId: itunesMeta.canonicalId,
+        existingMovie: localToUpgrade,
+        upgradeFromLocalId: localToUpgrade.canonicalId,
+        metadata: {
+          ...itunesMeta,
+          posterUrl: itunesMeta.posterUrl || localToUpgrade.posterUrl || posterUrl || null,
+          aliases: mergeAliases(localToUpgrade.aliases, [...itunesMeta.aliases, localToUpgrade.title, cleanedTitle])
+        },
+        resolvedVia,
+        cacheUpdate
+      };
+    }
+
+    return {
+      canonicalId: itunesMeta.canonicalId,
+      existingMovie: null,
+      upgradeFromLocalId: null,
+      metadata: {
+        ...itunesMeta,
+        posterUrl: itunesMeta.posterUrl || posterUrl || null,
+        aliases: mergeAliases(itunesMeta.aliases, [cleanedTitle])
+      },
+      resolvedVia,
+      cacheUpdate
+    };
+  }
+
+  // Layer 3: Local exact or fuzzy match
+  if (localExact) {
+    return {
+      canonicalId: localExact.canonicalId,
+      existingMovie: localExact,
+      upgradeFromLocalId: null,
+      metadata: {
+        ...localExact,
+        posterUrl: localExact.posterUrl || posterUrl || null,
+        aliases: mergeAliases(localExact.aliases, [cleanedTitle])
+      },
+      resolvedVia: "local-exact",
+      cacheUpdate
+    };
+  }
+
+  const localFuzzy = findLocalFuzzyMatch(moviesMap, cleanedTitle);
+  if (localFuzzy) {
+    return {
+      canonicalId: localFuzzy.canonicalId,
+      existingMovie: localFuzzy,
+      upgradeFromLocalId: null,
+      metadata: {
+        ...localFuzzy,
+        posterUrl: localFuzzy.posterUrl || posterUrl || null,
+        aliases: mergeAliases(localFuzzy.aliases, [cleanedTitle])
+      },
+      resolvedVia: "local-fuzzy",
+      cacheUpdate
+    };
+  }
+
+  // Layer 4: Clean local movie record
+  const localSlug = slugify(cleanedTitle) || `movie-${now}`;
+  const canonicalId = `local-movie:${localSlug}${yearHint ? `-${yearHint}` : ""}`;
+  return {
+    canonicalId,
+    existingMovie: null,
+    upgradeFromLocalId: null,
+    metadata: {
+      canonicalId,
+      itunesId: null,
+      title: cleanedTitle,
+      normalizedTitle: norm,
+      aliases: [cleanedTitle],
+      posterUrl: posterUrl || null,
+      year: yearHint ?? null,
+      runtimeMinutes: null,
+      genres: [],
+      director: ""
     },
     resolvedVia: "local-new",
     cacheUpdate

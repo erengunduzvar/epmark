@@ -8,12 +8,38 @@ import { foldTurkish, normalizeTitle, getDomainStem } from "./normalize.js";
 const GENERIC_NON_TITLES = new Set([
   "", "dizi", "diziler", "dizi izle", "yabanci dizi", "yerli dizi", "bolum",
   "sezon", "izle", "watch", "watch online", "series", "tv", "tv show", "tv shows",
-  "episode", "episodes", "season", "anime", "film", "movie", "movies", "video",
+  "episode", "episodes", "season", "anime", "film", "filmler", "film izle",
+  "hd film", "hd film izle", "full film", "full hd film", "yerli film", "yabanci film",
+  "yerli filmler", "yabanci filmler", "yeni filmler", "son filmler", "en iyi filmler",
+  "movie", "movies", "watch movie", "watch movies", "full movie", "video",
   "player", "embed", "stream", "streaming", "home", "ana sayfa", "anasayfa",
   "search", "arama", "login", "giris", "register", "kayit", "profile", "profil",
   "browse", "explore", "kesfet", "catalog", "katalog", "archive", "arsiv",
   "son bolumler", "yeni bolumler", "populer", "trending", "netflix", "disney",
   "prime video", "crunchyroll", "blutv", "exxen", "gain", "hulu", "max", "hbomax"
+]);
+
+const MOVIE_NOISE_PATTERNS = [
+  /(?<![\p{L}\p{N}])(?:yabanc[iıİI]\s+film|yerli\s+film|hd\s+film|full\s+film|film(?:i)?\s+[iıİI]zle|film(?:i)?)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:watch\s+movie|full\s+movie|movie\s+online|hd\s+movie)(?![\p{L}\p{N}])/giu
+];
+
+const NON_MOVIE_URL_SEGMENTS = new Set([
+  "dizi", "diziler", "series", "tv", "tv-shows", "anime", "animes",
+  "kategori", "kategoriler", "category", "categories", "tur", "turler", "genre", "genres",
+  "yil", "yillar", "year", "years", "oyuncu", "oyuncular", "actor", "actors", "cast",
+  "yonetmen", "director", "arama", "search", "sayfa", "page", "etiket", "tag", "tags",
+  "liste", "list", "koleksiyon", "collection", "top", "en-iyi", "populer", "trending",
+  "yeni", "son-eklenenler", "yerli-filmler", "yabanci-filmler", "film-izle", "hd-film-izle",
+  "aksiyon", "komedi", "dram", "korku", "gerilim", "bilim-kurgu", "romantik", "animasyon",
+  "belgesel", "fantastik", "macera", "suc", "savas", "aile", "gizem", "tarih",
+  "action", "comedy", "drama", "horror", "thriller", "sci-fi", "romance", "animation",
+  "documentary", "fantasy", "adventure", "crime", "war", "family", "mystery", "history",
+  "login", "giris", "register", "kayit", "profil", "profile", "iletisim", "contact", "hakkimizda", "about"
+]);
+
+const MOVIE_PATH_PREFIXES = new Set([
+  "film", "filmler", "film-izle", "movie", "movies", "watch-movie", "sinema"
 ]);
 
 const RESOLUTION_PAIRS = new Set([
@@ -702,4 +728,341 @@ export function extractEpisodeFromSignals(signals) {
     url: signals.url || "",
     hostname
   };
+}
+
+/**
+ * Cleans a candidate movie title by stripping movie-specific streaming buzzwords,
+ * site suffixes, and year hints.
+ */
+export function cleanMovieTitle(raw, ctx = {}) {
+  if (!raw || typeof raw !== "string") return { title: "", yearHint: null };
+  let pre = raw.replace(/\u00a0/g, " ").replace(/[\r\n\t]+/g, " ").trim();
+  const { text: withoutYear, yearHint: rawYear } = extractYearHint(pre);
+  pre = withoutYear;
+  for (const pattern of MOVIE_NOISE_PATTERNS) {
+    pre = pre.replace(pattern, " ");
+  }
+  const cleaned = cleanShowTitle(pre, ctx);
+  const title = cleaned.title;
+  const norm = normalizeTitle(title);
+  if (!title || /\b(?:filmleri|movies)\b/.test(norm)) {
+    return { title: "", yearHint: rawYear ?? cleaned.yearHint };
+  }
+  return {
+    title,
+    yearHint: rawYear ?? cleaned.yearHint
+  };
+}
+
+function extractMovieImageFromJsonLd(imageField) {
+  if (!imageField) return "";
+  if (typeof imageField === "string") return imageField.trim();
+  if (Array.isArray(imageField)) {
+    for (const item of imageField) {
+      const found = extractMovieImageFromJsonLd(item);
+      if (found) return found;
+    }
+    return "";
+  }
+  if (typeof imageField === "object" && typeof imageField.url === "string") {
+    return imageField.url.trim();
+  }
+  return "";
+}
+
+function hasJsonLdType(jsonLdList, regex) {
+  if (!Array.isArray(jsonLdList) || jsonLdList.length === 0) return false;
+  const queue = [...jsonLdList];
+  while (queue.length > 0) {
+    const item = queue.shift();
+    if (!item || typeof item !== "object") continue;
+    if (Array.isArray(item)) {
+      queue.push(...item);
+      continue;
+    }
+    if (Array.isArray(item["@graph"])) queue.push(...item["@graph"]);
+    const types = Array.isArray(item["@type"]) ? item["@type"] : [item["@type"]];
+    if (types.some((t) => typeof t === "string" && regex.test(t))) return true;
+  }
+  return false;
+}
+
+function extractMovieFromJsonLd(jsonLdList, ctx) {
+  if (!Array.isArray(jsonLdList) || jsonLdList.length === 0) return null;
+  const queue = [...jsonLdList];
+  while (queue.length > 0) {
+    const item = queue.shift();
+    if (!item || typeof item !== "object") continue;
+    if (Array.isArray(item)) {
+      queue.push(...item);
+      continue;
+    }
+    if (Array.isArray(item["@graph"])) {
+      queue.push(...item["@graph"]);
+    }
+    const types = Array.isArray(item["@type"]) ? item["@type"] : [item["@type"]];
+    const isMovie = types.some((t) => typeof t === "string" && /^movie$/i.test(t.trim()));
+    if (!isMovie) continue;
+
+    const rawName = typeof item.name === "string" ? item.name.trim() : "";
+    const { title, yearHint: titleYear } = cleanMovieTitle(rawName, ctx);
+    let yearHint = titleYear;
+    if (!yearHint && typeof item.datePublished === "string") {
+      const ym = /(19[5-9]\d|20[0-3]\d)/.exec(item.datePublished);
+      if (ym) yearHint = Number(ym[1]);
+    }
+    if (title) {
+      return {
+        movieTitle: title,
+        yearHint: yearHint ?? null,
+        posterUrl: extractMovieImageFromJsonLd(item.image),
+        confidence: 0.98,
+        source: "json-ld-movie"
+      };
+    }
+  }
+  return null;
+}
+
+function analyzeMovieUrl(rawUrl, ctx) {
+  if (!rawUrl || typeof rawUrl !== "string") return { isExplicitMoviePath: false, isListingOrNonMovie: false, slugTitle: "", yearHint: null };
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { isExplicitMoviePath: false, isListingOrNonMovie: true, slugTitle: "", yearHint: null };
+  }
+
+  // Reject search or pagination query URLs
+  for (const key of ["s", "q", "search", "query", "page", "sayfa", "genre", "tur", "kategori"]) {
+    if (parsed.searchParams.has(key)) {
+      return { isExplicitMoviePath: false, isListingOrNonMovie: true, slugTitle: "", yearHint: null };
+    }
+  }
+
+  let decodedPath = parsed.pathname;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    // keep raw pathname
+  }
+
+  const segments = decodedPath.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    return { isExplicitMoviePath: false, isListingOrNonMovie: true, slugTitle: "", yearHint: null };
+  }
+
+  const foldedSegs = segments.map((s) => foldTurkish(s).toLowerCase().replace(/\.[a-z0-9]{2,5}$/i, ""));
+
+  // If any segment indicates a series, category, actor, search, or pagination page, reject
+  for (const seg of foldedSegs) {
+    if (NON_MOVIE_URL_SEGMENTS.has(seg)) {
+      return { isExplicitMoviePath: false, isListingOrNonMovie: true, slugTitle: "", yearHint: null };
+    }
+  }
+
+  // Explicit movie prefix followed by a real slug (e.g., /film/inception-2010 or /movie/dune)
+  let isExplicitMoviePath = false;
+  let candidateSlug = "";
+
+  if (segments.length >= 2 && MOVIE_PATH_PREFIXES.has(foldedSegs[0])) {
+    const rest = segments[1].replace(/\.[a-z0-9]{2,5}$/i, "");
+    const restFolded = foldTurkish(rest).toLowerCase();
+    if (!NON_MOVIE_URL_SEGMENTS.has(restFolded) && !/^\d+$/.test(restFolded) && restFolded.length >= 2) {
+      isExplicitMoviePath = true;
+      candidateSlug = rest;
+    } else {
+      return { isExplicitMoviePath: false, isListingOrNonMovie: true, slugTitle: "", yearHint: null };
+    }
+  } else if (segments.length === 1 && MOVIE_PATH_PREFIXES.has(foldedSegs[0])) {
+    // Bare /filmler or /movies listing page
+    return { isExplicitMoviePath: false, isListingOrNonMovie: true, slugTitle: "", yearHint: null };
+  } else {
+    const lastSeg = foldedSegs[foldedSegs.length - 1];
+    if (/(?:-film-izle|-filmi-izle|-full-hd-izle|-hd-izle|-turkce-dublaj|-turkce-altyazili|-full-izle|-izle)$/i.test(lastSeg)) {
+      candidateSlug = segments[segments.length - 1].replace(/\.[a-z0-9]{2,5}$/i, "");
+    }
+  }
+
+  let slugTitle = "";
+  let yearHint = null;
+  if (candidateSlug) {
+    const spaced = candidateSlug.replace(/[-_+]+/g, " ").trim();
+    const cleaned = cleanMovieTitle(spaced, ctx);
+    slugTitle = cleaned.title;
+    yearHint = cleaned.yearHint;
+    if (!yearHint) {
+      const ym = /(?:^|\s)(19[5-9]\d|20[0-3]\d)(?:$|\s)/.exec(spaced);
+      if (ym) {
+        yearHint = Number(ym[1]);
+        slugTitle = cleanMovieTitle(spaced.replace(ym[0], " "), ctx).title;
+      }
+    }
+  }
+
+  return {
+    isExplicitMoviePath,
+    isListingOrNonMovie: false,
+    slugTitle,
+    yearHint
+  };
+}
+
+function hasMovieWatchKeywords(text) {
+  if (!text) return false;
+  const folded = foldTurkish(text).toLowerCase();
+  return /\b(?:film\s+izle|filmi\s+izle|full\s+film|hd\s+film|full\s+hd\s+izle|turkce\s+dublaj|turkce\s+altyazili|watch\s+movie|full\s+movie|watch\s+online)\b/.test(
+    folded
+  );
+}
+
+/**
+ * Extracts movie detection from scraped page signals, or returns null if the page
+ * is not a watchable movie page.
+ */
+export function extractMovieFromSignals(signals) {
+  if (!signals || typeof signals !== "object") return null;
+
+  let hostname = "";
+  try {
+    hostname = signals.url ? new URL(signals.url).hostname : "";
+  } catch {
+    hostname = "";
+  }
+  const ctx = { hostname, siteName: signals.ogSiteName || "" };
+
+  // Never misclassify JSON-LD TVEpisode or TVSeries landing pages as movies
+  if (hasJsonLdType(signals.jsonLd, /tvepisode|episode/i)) return null;
+
+  // 1. JSON-LD Movie is the gold standard
+  const ldMovie = extractMovieFromJsonLd(signals.jsonLd, ctx);
+  if (ldMovie) {
+    return {
+      ...ldMovie,
+      posterUrl: ldMovie.posterUrl || signals.ogImage || "",
+      url: signals.url || "",
+      hostname
+    };
+  }
+
+  if (hasJsonLdType(signals.jsonLd, /tvseries/i)) return null;
+
+  const urlInfo = analyzeMovieUrl(signals.url, ctx);
+  if (urlInfo.isListingOrNonMovie) return null;
+
+  const isOgMovie = /^video\.movie$/i.test(String(signals.ogType || "").trim());
+  const hasPlayer = Boolean(signals.hasVideoPlayer);
+  const titleSignals = [signals.customSelectorText, signals.h1, signals.ogTitle, signals.title].filter(Boolean);
+  const keywordHit = titleSignals.some((t) => hasMovieWatchKeywords(t));
+
+  // Require a strong movie watch signal so homepages/category/article pages are never logged
+  const hasStrongMovieSignal =
+    isOgMovie ||
+    urlInfo.isExplicitMoviePath ||
+    (hasPlayer && (keywordHit || Boolean(urlInfo.slugTitle)));
+
+  if (!hasStrongMovieSignal) return null;
+
+  // Pick the cleanest human-cased movie title
+  let bestTitle = "";
+  let bestYear = urlInfo.yearHint ?? null;
+  let source = isOgMovie ? "og:type" : urlInfo.isExplicitMoviePath ? "url-movie" : "player-movie";
+
+  for (const [raw, srcName] of [
+    [signals.customSelectorText, "custom-selector"],
+    [signals.h1, "h1"],
+    [signals.ogTitle, "og:title"],
+    [signals.title, "document.title"]
+  ]) {
+    if (!raw) continue;
+    const cleaned = cleanMovieTitle(raw, ctx);
+    if (cleaned.title) {
+      bestTitle = cleaned.title;
+      bestYear = cleaned.yearHint ?? bestYear;
+      if (source === "player-movie") source = srcName;
+      break;
+    }
+  }
+
+  if (!bestTitle && urlInfo.slugTitle) {
+    bestTitle = urlInfo.slugTitle;
+  }
+
+  if (!bestTitle) return null;
+
+  return {
+    movieTitle: bestTitle,
+    yearHint: bestYear,
+    posterUrl: signals.ogImage || "",
+    confidence: isOgMovie ? 0.94 : urlInfo.isExplicitMoviePath ? 0.88 : 0.8,
+    source,
+    url: signals.url || "",
+    hostname
+  };
+}
+
+/**
+ * Unified media extractor: detects either a TV episode or a movie from page signals.
+ * Returns { mediaType: "episode", ... } | { mediaType: "movie", ... } | null.
+ */
+export function extractMediaFromSignals(signals) {
+  if (!signals || typeof signals !== "object") return null;
+
+  let hostname = "";
+  try {
+    hostname = signals.url ? new URL(signals.url).hostname : "";
+  } catch {
+    hostname = "";
+  }
+  const ctx = { hostname, siteName: signals.ogSiteName || "" };
+
+  // 1. JSON-LD TVEpisode always wins
+  const ldEp = extractFromJsonLd(signals.jsonLd, ctx);
+  if (ldEp) {
+    return {
+      mediaType: "episode",
+      ...ldEp,
+      url: signals.url || "",
+      hostname
+    };
+  }
+
+  // 2. JSON-LD Movie wins over regex (prevents "Harry Potter: Bölüm 1" or "Star Wars: Episode IV" false positives!)
+  const ldMovie = extractMovieFromJsonLd(signals.jsonLd, ctx);
+  if (ldMovie) {
+    return {
+      mediaType: "movie",
+      ...ldMovie,
+      posterUrl: ldMovie.posterUrl || signals.ogImage || "",
+      url: signals.url || "",
+      hostname
+    };
+  }
+
+  // 3. Explicit og:type="video.movie" or explicit /film/<slug> or /movie/<slug> URL without explicit season marker
+  const isOgMovie = /^video\.movie$/i.test(String(signals.ogType || "").trim());
+  const urlInfo = analyzeMovieUrl(signals.url, ctx);
+  if (isOgMovie || urlInfo.isExplicitMoviePath) {
+    const epCandidate = extractEpisodeFromSignals(signals);
+    // Only treat as episode if an explicit season+episode marker (like S01E02 or 1. Sezon 2. Bölüm) was found
+    if (epCandidate && epCandidate.seasonExplicit) {
+      return { mediaType: "episode", ...epCandidate };
+    }
+    const movie = extractMovieFromSignals(signals);
+    if (movie) return { mediaType: "movie", ...movie };
+  }
+
+  // 4. Standard episode extraction
+  const ep = extractEpisodeFromSignals(signals);
+  if (ep) {
+    return { mediaType: "episode", ...ep };
+  }
+
+  // 5. Fallback movie extraction (e.g., player + movie keywords)
+  const movie = extractMovieFromSignals(signals);
+  if (movie) {
+    return { mediaType: "movie", ...movie };
+  }
+
+  return null;
 }

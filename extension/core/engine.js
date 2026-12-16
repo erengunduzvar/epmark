@@ -703,17 +703,33 @@ export function rematchShow(state, oldCanonicalId, newTvMeta, { now = Date.now()
 }
 
 /**
- * Reverts a tracked action using its stored undo snapshot.
+ * Reverts a tracked action using its stored undo snapshot (supports both shows and movies).
  */
 export function undoHistoryEntry(state, historyId) {
   const nextShows = cloneDeep(state.shows || {});
+  const nextMovies = cloneDeep(state.movies || {});
   const nextHistory = cloneDeep(state.history || []);
   const idx = nextHistory.findIndex((h) => h.id === historyId);
-  if (idx === -1) return { shows: nextShows, history: nextHistory, undone: false };
+  if (idx === -1) return { shows: nextShows, movies: nextMovies, history: nextHistory, undone: false };
 
   const entry = nextHistory[idx];
   const snap = entry.undoSnapshot;
-  if (!snap) return { shows: nextShows, history: nextHistory, undone: false };
+  if (!snap) return { shows: nextShows, movies: nextMovies, history: nextHistory, undone: false };
+
+  if (entry.mediaType === "movie") {
+    if (snap.wasNewMovie) {
+      delete nextMovies[entry.canonicalId];
+    } else if (snap.previousMovieSnapshot) {
+      if (snap.upgradedFromLocalId && snap.upgradedFromLocalId !== entry.canonicalId) {
+        delete nextMovies[entry.canonicalId];
+        nextMovies[snap.upgradedFromLocalId] = cloneDeep(snap.previousMovieSnapshot);
+      } else {
+        nextMovies[entry.canonicalId] = cloneDeep(snap.previousMovieSnapshot);
+      }
+    }
+    nextHistory.splice(idx, 1);
+    return { shows: nextShows, movies: nextMovies, history: nextHistory, undone: true, canonicalId: entry.canonicalId, mediaType: "movie" };
+  }
 
   if (snap.wasNewShow) {
     delete nextShows[entry.canonicalId];
@@ -727,5 +743,213 @@ export function undoHistoryEntry(state, historyId) {
   }
 
   nextHistory.splice(idx, 1);
-  return { shows: nextShows, history: nextHistory, undone: true, canonicalId: entry.canonicalId };
+  return { shows: nextShows, movies: nextMovies, history: nextHistory, undone: true, canonicalId: entry.canonicalId, mediaType: "episode" };
+}
+
+/**
+ * Applies a newly detected movie visit to state.
+ * New movies are marked as "watching"; revisits update lastWatchedAt/lastUrl/domainsSeen without spamming history.
+ */
+export function applyMovieVisit(
+  state,
+  detection,
+  resolution,
+  { now = Date.now() } = {}
+) {
+  const nextMovies = cloneDeep(state.movies || {});
+  const nextHistory = cloneDeep(state.history || []);
+
+  const { canonicalId, existingMovie, upgradeFromLocalId, metadata } = resolution;
+  const wasNewMovie = !existingMovie;
+  const previousMovieSnapshot = existingMovie ? cloneDeep(existingMovie) : null;
+  const domain = normalizeDomain(detection.hostname || detection.url) || "";
+
+  if (existingMovie) {
+    const updated = {
+      ...cloneDeep(existingMovie),
+      ...metadata,
+      canonicalId,
+      aliases: mergeAliases(existingMovie.aliases, metadata.aliases),
+      domainsSeen: addDomainUnique(existingMovie.domainsSeen || [], domain),
+      lastWatchedAt: now,
+      lastUrl: detection.url || existingMovie.lastUrl || "",
+      lastDomain: domain || existingMovie.lastDomain || "",
+      status: existingMovie.status || "watching",
+      startedAt: existingMovie.startedAt || now,
+      completedAt: existingMovie.completedAt || null
+    };
+    if (upgradeFromLocalId && upgradeFromLocalId !== canonicalId) {
+      delete nextMovies[upgradeFromLocalId];
+    }
+    nextMovies[canonicalId] = updated;
+
+    return {
+      movies: nextMovies,
+      history: nextHistory,
+      event: {
+        mediaType: "movie",
+        changed: false,
+        isRevisit: true,
+        canonicalId,
+        movieTitle: updated.title,
+        year: updated.year || null,
+        posterUrl: updated.posterUrl || null,
+        status: updated.status,
+        historyId: null
+      }
+    };
+  }
+
+  const movie = {
+    ...metadata,
+    canonicalId,
+    status: "watching",
+    startedAt: now,
+    completedAt: null,
+    lastWatchedAt: now,
+    lastUrl: detection.url || "",
+    lastDomain: domain,
+    domainsSeen: addDomainUnique([], domain)
+  };
+  nextMovies[canonicalId] = movie;
+
+  const historyId = `evt_${now}_${Math.random().toString(36).slice(2, 7)}`;
+  nextHistory.unshift({
+    id: historyId,
+    timestamp: now,
+    mediaType: "movie",
+    type: "movie_started",
+    canonicalId,
+    showTitle: movie.title,
+    year: movie.year || null,
+    domain,
+    url: detection.url || "",
+    resolvedVia: resolution.resolvedVia || "unknown",
+    undoSnapshot: {
+      wasNewMovie,
+      upgradedFromLocalId: upgradeFromLocalId || null,
+      previousMovieSnapshot
+    }
+  });
+  if (nextHistory.length > MAX_HISTORY_ITEMS) {
+    nextHistory.length = MAX_HISTORY_ITEMS;
+  }
+
+  return {
+    movies: nextMovies,
+    history: nextHistory,
+    event: {
+      mediaType: "movie",
+      changed: true,
+      isRevisit: false,
+      canonicalId,
+      movieTitle: movie.title,
+      year: movie.year || null,
+      posterUrl: movie.posterUrl || null,
+      status: "watching",
+      historyId
+    }
+  };
+}
+
+/**
+ * Manually sets a movie's status ("watching" | "completed").
+ */
+export function markMovieStatus(
+  state,
+  canonicalId,
+  status,
+  { now = Date.now() } = {}
+) {
+  const nextMovies = cloneDeep(state.movies || {});
+  const nextHistory = cloneDeep(state.history || []);
+  const movie = nextMovies[canonicalId];
+  if (!movie) return { movies: nextMovies, history: nextHistory, changed: false, historyId: null };
+
+  const cleanStatus = status === "completed" ? "completed" : "watching";
+  if (movie.status === cleanStatus) {
+    return { movies: nextMovies, history: nextHistory, changed: false, historyId: null };
+  }
+
+  const previousMovieSnapshot = cloneDeep(movie);
+  movie.status = cleanStatus;
+  movie.lastWatchedAt = now;
+  movie.completedAt = cleanStatus === "completed" ? now : null;
+  if (!movie.startedAt) movie.startedAt = now;
+  nextMovies[canonicalId] = movie;
+
+  const historyId = `evt_${now}_${Math.random().toString(36).slice(2, 7)}`;
+  nextHistory.unshift({
+    id: historyId,
+    timestamp: now,
+    mediaType: "movie",
+    type: cleanStatus === "completed" ? "movie_completed" : "movie_watching",
+    canonicalId,
+    showTitle: movie.title,
+    year: movie.year || null,
+    domain: "manual",
+    url: movie.lastUrl || "",
+    undoSnapshot: {
+      wasNewMovie: false,
+      upgradedFromLocalId: null,
+      previousMovieSnapshot
+    }
+  });
+  if (nextHistory.length > MAX_HISTORY_ITEMS) nextHistory.length = MAX_HISTORY_ITEMS;
+
+  return { movies: nextMovies, history: nextHistory, changed: true, historyId };
+}
+
+/**
+ * Re-binds a movie to a user-selected iTunes movie record (auto-merging if already tracked).
+ */
+export function rematchMovie(state, oldCanonicalId, newMovieMeta) {
+  const nextMovies = cloneDeep(state.movies || {});
+  const nextHistory = cloneDeep(state.history || []);
+  const oldMovie = nextMovies[oldCanonicalId];
+  if (!oldMovie || !newMovieMeta?.canonicalId) {
+    return { movies: nextMovies, history: nextHistory, canonicalId: oldCanonicalId, merged: false };
+  }
+
+  const newId = newMovieMeta.canonicalId;
+  if (newId !== oldCanonicalId && nextMovies[newId]) {
+    const existingTarget = nextMovies[newId];
+    const finalStatus =
+      existingTarget.status === "completed" || oldMovie.status === "completed"
+        ? "completed"
+        : "watching";
+    nextMovies[newId] = {
+      ...existingTarget,
+      ...newMovieMeta,
+      canonicalId: newId,
+      status: finalStatus,
+      startedAt: Math.min(existingTarget.startedAt || Infinity, oldMovie.startedAt || Infinity),
+      completedAt:
+        finalStatus === "completed"
+          ? existingTarget.completedAt || oldMovie.completedAt || Date.now()
+          : null,
+      lastWatchedAt: Math.max(existingTarget.lastWatchedAt || 0, oldMovie.lastWatchedAt || 0),
+      aliases: mergeAliases(existingTarget.aliases, [
+        oldMovie.title,
+        ...(oldMovie.aliases || []),
+        ...(newMovieMeta.aliases || [])
+      ]),
+      domainsSeen: Array.from(new Set([...(existingTarget.domainsSeen || []), ...(oldMovie.domainsSeen || [])]))
+    };
+    delete nextMovies[oldCanonicalId];
+    return { movies: nextMovies, history: nextHistory, canonicalId: newId, merged: true };
+  }
+
+  const migrated = {
+    ...oldMovie,
+    ...newMovieMeta,
+    canonicalId: newId,
+    aliases: mergeAliases(oldMovie.aliases, [oldMovie.title, ...(newMovieMeta.aliases || [])]),
+    domainsSeen: [...(oldMovie.domainsSeen || [])]
+  };
+  if (newId !== oldCanonicalId) {
+    delete nextMovies[oldCanonicalId];
+  }
+  nextMovies[newId] = migrated;
+  return { movies: nextMovies, history: nextHistory, canonicalId: newId, merged: false };
 }
