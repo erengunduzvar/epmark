@@ -19,14 +19,19 @@ import {
 } from "../core/engine.js";
 import {
   deleteShow,
+  ensureChatProfile,
   exportBackupData,
   getState,
   getTabSessionDetection,
   importBackupData,
   removeSite,
   runSerialized,
+  saveChatRoomCache,
   saveStatePatch,
   setTabSessionDetection,
+  toggleMutePubkey,
+  updateChatNick,
+  updateChatRelays,
   updateSettings,
   updateSiteConfig,
   upsertSite
@@ -489,6 +494,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               sites: sitesWithPerms,
               shows: state.shows,
               history: state.history,
+              chatRelays: state.chatRelays,
               settings: state.settings
             },
             activeTab
@@ -638,6 +644,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const res = await importBackupData(message.data);
           await syncContentScripts();
           sendResponse({ ok: true, ...res });
+          return;
+        }
+
+        case "GET_CHAT_CONFIG": {
+          const [identity, state] = await Promise.all([ensureChatProfile(), getState()]);
+          const cachedEvents =
+            message.roomHash && state.chatCache?.[message.roomHash]?.events
+              ? state.chatCache[message.roomHash].events
+              : [];
+          sendResponse({
+            ok: true,
+            identity,
+            relays: state.chatRelays,
+            mutedPubkeys: state.mutedPubkeys,
+            cachedEvents
+          });
+          return;
+        }
+
+        case "UPDATE_CHAT_NICK": {
+          const identity = await updateChatNick(message.nick);
+          sendResponse({ ok: true, identity });
+          return;
+        }
+
+        case "UPDATE_CHAT_RELAYS": {
+          const relays = await updateChatRelays(message.relays);
+          sendResponse({ ok: true, relays });
+          return;
+        }
+
+        case "TOGGLE_MUTE_PUBKEY": {
+          const mutedPubkeys = await toggleMutePubkey(message.pubkey);
+          sendResponse({ ok: true, mutedPubkeys });
+          return;
+        }
+
+        case "SAVE_CHAT_ROOM_CACHE": {
+          await saveChatRoomCache(message.roomHash, message.events);
+          sendResponse({ ok: true });
           return;
         }
 

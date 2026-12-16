@@ -4,6 +4,9 @@
  * while always reading fresh state from chrome.storage (zero persistent SW global state!).
  */
 
+import { defaultNickFromPubkey, generateKeyPair, getPublicKey, isValidPrivKey } from "./crypto.js";
+import { MAX_NICK_LENGTH } from "./chain.js";
+import { DEFAULT_NOSTR_RELAYS } from "./nostr-chat.js";
 import { normalizeDomain } from "./normalize.js";
 
 export const DEFAULT_SETTINGS = {
@@ -19,6 +22,10 @@ export const DEFAULT_STATE = {
   shows: {},
   history: [],
   apiCache: {},
+  chatProfile: null,
+  chatRelays: [...DEFAULT_NOSTR_RELAYS],
+  mutedPubkeys: [],
+  chatCache: {},
   settings: { ...DEFAULT_SETTINGS }
 };
 
@@ -52,12 +59,110 @@ export async function getState() {
     shows: raw.shows && typeof raw.shows === "object" ? raw.shows : {},
     history: Array.isArray(raw.history) ? raw.history : [],
     apiCache: raw.apiCache && typeof raw.apiCache === "object" ? raw.apiCache : {},
+    chatProfile: raw.chatProfile && typeof raw.chatProfile === "object" ? raw.chatProfile : null,
+    chatRelays:
+      Array.isArray(raw.chatRelays) && raw.chatRelays.length > 0
+        ? raw.chatRelays
+        : [...DEFAULT_NOSTR_RELAYS],
+    mutedPubkeys: Array.isArray(raw.mutedPubkeys) ? raw.mutedPubkeys : [],
+    chatCache: raw.chatCache && typeof raw.chatCache === "object" ? raw.chatCache : {},
     settings: { ...DEFAULT_SETTINGS, ...(raw.settings || {}) }
   };
 }
 
 export async function saveStatePatch(patch) {
   await chrome.storage.local.set(patch);
+}
+
+export async function ensureChatProfile() {
+  return runSerialized(async () => {
+    const state = await getState();
+    if (state.chatProfile?.privkey && isValidPrivKey(state.chatProfile.privkey)) {
+      const pubkey = getPublicKey(state.chatProfile.privkey);
+      if (state.chatProfile.pubkey !== pubkey) {
+        const fixed = {
+          privkey: state.chatProfile.privkey,
+          pubkey,
+          nick: state.chatProfile.nick || defaultNickFromPubkey(pubkey)
+        };
+        await saveStatePatch({ chatProfile: fixed });
+        return fixed;
+      }
+      return state.chatProfile;
+    }
+    const pair = generateKeyPair();
+    const profile = {
+      privkey: pair.privkey,
+      pubkey: pair.pubkey,
+      nick: defaultNickFromPubkey(pair.pubkey)
+    };
+    await saveStatePatch({ chatProfile: profile });
+    return profile;
+  });
+}
+
+export async function updateChatNick(rawNick) {
+  return runSerialized(async () => {
+    const state = await getState();
+    let profile = state.chatProfile;
+    if (!profile?.privkey || !isValidPrivKey(profile.privkey)) {
+      const pair = generateKeyPair();
+      profile = { privkey: pair.privkey, pubkey: pair.pubkey, nick: "" };
+    }
+    const clean =
+      String(rawNick || "").trim().slice(0, MAX_NICK_LENGTH) ||
+      defaultNickFromPubkey(profile.pubkey);
+    const updated = { ...profile, nick: clean };
+    await saveStatePatch({ chatProfile: updated });
+    return updated;
+  });
+}
+
+export async function updateChatRelays(relaysList) {
+  const cleaned = (Array.isArray(relaysList) ? relaysList : [])
+    .map((r) => String(r || "").trim())
+    .filter((r) => /^wss:\/\/[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(r));
+  const finalRelays = cleaned.length > 0 ? Array.from(new Set(cleaned)).slice(0, 8) : [...DEFAULT_NOSTR_RELAYS];
+
+  return runSerialized(async () => {
+    await saveStatePatch({ chatRelays: finalRelays });
+    return finalRelays;
+  });
+}
+
+export async function toggleMutePubkey(pubkey) {
+  const clean = String(pubkey || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) return [];
+
+  return runSerialized(async () => {
+    const state = await getState();
+    const set = new Set(state.mutedPubkeys);
+    if (set.has(clean)) set.delete(clean);
+    else set.add(clean);
+    const mutedPubkeys = Array.from(set);
+    await saveStatePatch({ mutedPubkeys });
+    return mutedPubkeys;
+  });
+}
+
+export async function saveChatRoomCache(roomHash, rawEvents) {
+  if (!roomHash || !Array.isArray(rawEvents)) return;
+  return runSerialized(async () => {
+    const state = await getState();
+    const nextCache = { ...state.chatCache };
+    nextCache[roomHash] = {
+      updatedAt: Date.now(),
+      events: rawEvents.slice(-80)
+    };
+    const keys = Object.keys(nextCache);
+    if (keys.length > 25) {
+      keys
+        .sort((a, b) => (nextCache[a]?.updatedAt || 0) - (nextCache[b]?.updatedAt || 0))
+        .slice(0, keys.length - 25)
+        .forEach((k) => delete nextCache[k]);
+    }
+    await saveStatePatch({ chatCache: nextCache });
+  });
 }
 
 export async function upsertSite(domainInput, { customSelector = "", enabled = true } = {}) {
@@ -155,6 +260,9 @@ export async function exportBackupData() {
     sites: state.sites,
     shows: state.shows,
     history: state.history,
+    chatProfile: state.chatProfile,
+    chatRelays: state.chatRelays,
+    mutedPubkeys: state.mutedPubkeys,
     settings: state.settings
   };
 }
@@ -167,7 +275,6 @@ export async function importBackupData(payload) {
   return runSerialized(async () => {
     const state = await getState();
 
-    // Merge sites without duplicates
     const siteMap = new Map(state.sites.map((s) => [s.domain, s]));
     if (Array.isArray(payload.sites)) {
       for (const s of payload.sites) {
@@ -183,7 +290,6 @@ export async function importBackupData(payload) {
       }
     }
 
-    // Merge shows by canonicalId
     const mergedShows = { ...state.shows };
     if (payload.shows && typeof payload.shows === "object") {
       for (const [id, incomingShow] of Object.entries(payload.shows)) {
@@ -191,7 +297,6 @@ export async function importBackupData(payload) {
         if (!mergedShows[id]) {
           mergedShows[id] = incomingShow;
         } else {
-          // Keep combined episodes & higher timestamp
           const existing = mergedShows[id];
           const combinedEpisodes = { ...(existing.episodes || {}) };
           for (const [ek, ev] of Object.entries(incomingShow.episodes || {})) {
@@ -215,15 +320,25 @@ export async function importBackupData(payload) {
       ...(payload.settings && typeof payload.settings === "object" ? payload.settings : {})
     };
 
-    const nextSites = Array.from(siteMap.values());
-    await saveStatePatch({
-      sites: nextSites,
+    const patch = {
+      sites: Array.from(siteMap.values()),
       shows: mergedShows,
       settings: mergedSettings
-    });
+    };
+
+    if (!state.chatProfile && payload.chatProfile?.privkey && isValidPrivKey(payload.chatProfile.privkey)) {
+      const pubkey = getPublicKey(payload.chatProfile.privkey);
+      patch.chatProfile = {
+        privkey: payload.chatProfile.privkey,
+        pubkey,
+        nick: payload.chatProfile.nick || defaultNickFromPubkey(pubkey)
+      };
+    }
+
+    await saveStatePatch(patch);
 
     return {
-      siteCount: nextSites.length,
+      siteCount: patch.sites.length,
       showCount: Object.keys(mergedShows).length
     };
   });
