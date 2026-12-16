@@ -10,7 +10,7 @@ const ICON_PATHS = {
   check: '<path d="M3.2 8.4 6.5 11.7 13 4.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   plus: '<path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/>',
   search: '<circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="m10.7 10.7 2.8 2.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
-  settings: '<circle cx="8" cy="8" r="2.3" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>',
+  settings: '<path d="M7.1 1.9h1.8l.4 1.5 1.4.8 1.5-.4.9 1.6-1 1.1v3l1 1.1-.9 1.6-1.5-.4-1.4.8-.4 1.5H7.1l-.4-1.5-1.4-.8-1.5.4-.9-1.6 1-1.1v-3l-1-1.1.9-1.6 1.5.4 1.4-.8.4-1.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/><circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.35" fill="none"/>',
   panel: '<rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M9.5 2.5v11" stroke="currentColor" stroke-width="1.5"/>',
   pause: '<path d="M5.5 3.5v9M10.5 3.5v9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   refresh: '<path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.6h-2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
