@@ -12,6 +12,7 @@ import { schnorrSign, schnorrVerify, sha256Hex } from "./crypto.js";
 
 export const CHAT_EVENT_KIND = 8642;      // Regular persistent Nostr event kind
 export const PRESENCE_EVENT_KIND = 28642; // Ephemeral NIP-01 presence heartbeat (20000..29999)
+export const DELETE_EVENT_KIND = 5;       // Standard NIP-09 Event Deletion Request
 export const POW_HEX_PREFIX = "00";       // 8-bit Proof-of-Work (~256 hashes, ~2-5ms in JS)
 export const MAX_MESSAGE_LENGTH = 600;
 export const MAX_NICK_LENGTH = 28;
@@ -153,6 +154,38 @@ export async function createPresenceEvent({
 }
 
 /**
+ * Creates a standard NIP-09 (kind: 5) Event Deletion Request signed by the message author.
+ * Includes the room's `t` tag so active room subscribers receive deletions in real time.
+ */
+export async function createDeleteEvent({
+  privkey,
+  pubkey,
+  roomHash,
+  targetEventId,
+  reason = "",
+  createdAt = Math.floor(Date.now() / 1000)
+}) {
+  const cleanTarget = String(targetEventId || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanTarget)) {
+    throw new Error("Ge\u00e7ersiz mesaj kimli\u011fi.");
+  }
+  const draft = {
+    pubkey: pubkey.toLowerCase(),
+    created_at: createdAt,
+    kind: DELETE_EVENT_KIND,
+    tags: [
+      ["e", cleanTarget],
+      ["k", String(CHAT_EVENT_KIND)],
+      ["t", roomHash]
+    ],
+    content: String(reason || "").trim().slice(0, 120)
+  };
+  const id = await computeEventId(draft);
+  const sig = await schnorrSign(id, privkey);
+  return { ...draft, id, sig };
+}
+
+/**
  * Cryptographically verifies a Nostr chat block:
  * 1. Event structure & room tag match
  * 2. Canonical SHA-256 event ID matches payload
@@ -237,6 +270,40 @@ export async function verifyPresenceEvent(event, expectedRoomHash) {
       pubkey: event.pubkey,
       nick: String(parsed.nick || "\u0130zleyici").slice(0, MAX_NICK_LENGTH),
       createdAt: event.created_at
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cryptographically verifies a NIP-09 (kind: 5) Event Deletion Request.
+ * Caller must still verify `deletion.pubkey === targetBlock.pubkey` before applying!
+ */
+export async function verifyDeleteEvent(event, expectedRoomHash) {
+  try {
+    if (!event || event.kind !== DELETE_EVENT_KIND) return null;
+    if (typeof event.pubkey !== "string" || !/^[0-9a-f]{64}$/.test(event.pubkey)) return null;
+    if (!Number.isInteger(event.created_at) || !Array.isArray(event.tags)) return null;
+    const roomTag = event.tags.find((t) => Array.isArray(t) && t[0] === "t")?.[1];
+    if (expectedRoomHash && roomTag !== expectedRoomHash) return null;
+
+    const targetIds = event.tags
+      .filter((t) => Array.isArray(t) && t[0] === "e" && typeof t[1] === "string" && /^[0-9a-f]{64}$/.test(t[1]))
+      .map((t) => t[1].toLowerCase());
+    if (targetIds.length === 0) return null;
+
+    const computedId = await computeEventId(event);
+    if (computedId !== event.id) return null;
+    const sigOk = await schnorrVerify(event.id, event.sig, event.pubkey);
+    if (!sigOk) return null;
+
+    return {
+      id: event.id,
+      pubkey: event.pubkey,
+      targetIds: Array.from(new Set(targetIds)),
+      createdAt: event.created_at,
+      rawEvent: event
     };
   } catch {
     return null;

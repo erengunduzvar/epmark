@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPair, schnorrSign, schnorrVerify, sha256Hex } from "../extension/core/crypto.js";
 import {
+  createDeleteEvent,
   createSignedChatBlock,
   deriveEpisodeRoom,
   orderChainBlocks,
-  verifyChatBlock
+  verifyChatBlock,
+  verifyDeleteEvent
 } from "../extension/core/chain.js";
 import { EpisodeChatClient } from "../extension/core/nostr-chat.js";
 
@@ -188,5 +190,94 @@ test("live Nostr relays: two browsers chat in real time AND a late third browser
     assert.equal(snapC.blocks[1].prevHash, snapC.blocks[0].id);
   } finally {
     clientC.destroy();
+  }
+});
+
+test("NIP-09 delete event verifies author-only deletion and preserves hash-chain linkage", async () => {
+  const alice = generateKeyPair();
+  const bob = generateKeyPair();
+  const room = await deriveEpisodeRoom("tvmaze:777", 2, 1);
+
+  const ev1 = await createSignedChatBlock({
+    privkey: alice.privkey,
+    pubkey: alice.pubkey,
+    roomHash: room.roomHash,
+    prevHash: room.genesisHash,
+    height: 1,
+    nick: "Alice",
+    text: "Yanlislikla yazdim",
+    createdAt: 1000
+  });
+  const ev2 = await createSignedChatBlock({
+    privkey: bob.privkey,
+    pubkey: bob.pubkey,
+    roomHash: room.roomHash,
+    prevHash: ev1.id,
+    height: 2,
+    nick: "Bob",
+    text: "Cevap verdim",
+    createdAt: 1005
+  });
+
+  // Bob attempts to delete Alice's message -> valid Nostr event, but MUST NOT delete Alice's block
+  const bobFakeDelete = await createDeleteEvent({
+    privkey: bob.privkey,
+    pubkey: bob.pubkey,
+    roomHash: room.roomHash,
+    targetEventId: ev1.id,
+    createdAt: 1010
+  });
+  assert.ok(await verifyDeleteEvent(bobFakeDelete, room.roomHash));
+
+  // Alice deletes her own message -> valid and matches author pubkey
+  const aliceDelete = await createDeleteEvent({
+    privkey: alice.privkey,
+    pubkey: alice.pubkey,
+    roomHash: room.roomHash,
+    targetEventId: ev1.id,
+    createdAt: 1015
+  });
+  assert.ok(await verifyDeleteEvent(aliceDelete, room.roomHash));
+  assert.equal(await verifyDeleteEvent({ ...aliceDelete, content: "tampered" }, room.roomHash), null);
+
+  // Offline client using dummy WebSocket checks cached preload + author-only enforcement
+  class DummyWS {
+    constructor() { this.readyState = 0; }
+    addEventListener() {}
+    send() {}
+    close() {}
+  }
+
+  const client = new EpisodeChatClient({
+    relays: ["wss://offline.local"],
+    identity: { ...bob, nick: "Bob" },
+    WebSocketImpl: DummyWS
+  });
+
+  try {
+    // Load ev1, ev2, and Bob's unauthorized delete -> ev1 must NOT be deleted
+    await client.joinRoom(
+      { canonicalId: "tvmaze:777", showTitle: "Test", season: 2, episode: 1 },
+      [ev1, ev2, bobFakeDelete]
+    );
+    let snap = client.getSnapshot();
+    assert.equal(snap.blocks.length, 2);
+    assert.equal(snap.blocks[0].deleted, false);
+    assert.equal(snap.blocks[1].deleted, false);
+
+    // Bob calling deleteMessage on Alice's block must reject
+    await assert.rejects(() => client.deleteMessage(ev1.id), /kendi mesajlar/);
+
+    // Receiving Alice's signed NIP-09 delete marks ev1 deleted while keeping ev2 linked!
+    await client.handleRelayFrame("wss://offline.local", room.roomHash, JSON.stringify(["EVENT", "sub", aliceDelete]));
+    snap = client.getSnapshot();
+    assert.equal(snap.blocks[0].id, ev1.id);
+    assert.equal(snap.blocks[0].deleted, true);
+    assert.equal(snap.blocks[1].id, ev2.id);
+    assert.equal(snap.blocks[1].deleted, false);
+    assert.equal(snap.blocks[1].prevHash, ev1.id);
+    assert.equal(snap.blocks[1].linkStatus, "linked");
+  } finally {
+    client.destroy();
   }
 });

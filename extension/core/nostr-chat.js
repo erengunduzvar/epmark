@@ -7,12 +7,15 @@
 
 import {
   CHAT_EVENT_KIND,
+  DELETE_EVENT_KIND,
   PRESENCE_EVENT_KIND,
+  createDeleteEvent,
   createPresenceEvent,
   createSignedChatBlock,
   deriveEpisodeRoom,
   orderChainBlocks,
   verifyChatBlock,
+  verifyDeleteEvent,
   verifyPresenceEvent
 } from "./chain.js";
 
@@ -45,6 +48,7 @@ export class EpisodeChatClient {
     this.subId = null;
     this.sockets = new Map(); // url -> { ws, status: "connecting"|"connected"|"error"|"closed", eose: boolean, reconnectTimer }
     this.blocksById = new Map(); // eventId -> verified block
+    this.deletionsByTargetId = new Map(); // targetEventId -> Map<pubkey, verifiedDelete>
     this.seenEventIds = new Set();
     this.eventRelayAcks = new Map(); // eventId -> Set<relayUrl>
     this.presenceByPubkey = new Map(); // pubkey -> { pubkey, nick, lastSeenSec }
@@ -75,6 +79,11 @@ export class EpisodeChatClient {
     if (this.room) {
       const currentRoom = { ...this.room };
       const cached = Array.from(this.blocksById.values()).map((b) => b.rawEvent);
+      for (const delMap of this.deletionsByTargetId.values()) {
+        for (const del of delMap.values()) {
+          if (del?.rawEvent) cached.push(del.rawEvent);
+        }
+      }
       this.closeAllSockets();
       this.joinRoom(currentRoom, cached);
     }
@@ -112,6 +121,7 @@ export class EpisodeChatClient {
 
     const blocks = this.chainState.ordered.map((b) => ({
       ...b,
+      deleted: this.isBlockDeleted(b),
       relayAckCount: this.eventRelayAcks.get(b.id)?.size || 0
     }));
 
@@ -134,6 +144,20 @@ export class EpisodeChatClient {
   emitChange() {
     if (!this.destroyed) {
       this.onStateChange(this.getSnapshot());
+    }
+  }
+
+  isBlockDeleted(block) {
+    if (!block?.id || !block?.pubkey) return false;
+    return Boolean(this.deletionsByTargetId.get(block.id)?.has(block.pubkey));
+  }
+
+  recordDeletion(del) {
+    for (const targetId of del.targetIds) {
+      if (!this.deletionsByTargetId.has(targetId)) {
+        this.deletionsByTargetId.set(targetId, new Map());
+      }
+      this.deletionsByTargetId.get(targetId).set(del.pubkey, del);
     }
   }
 
@@ -165,14 +189,19 @@ export class EpisodeChatClient {
     this.subId = `epm_${derived.roomHash.slice(4, 16)}`;
     this.chainState = orderChainBlocks([], derived.genesisHash);
 
-    // Preload and verify cached raw events immediately
+    // Preload and verify cached raw events immediately (chat blocks + NIP-09 deletions)
     if (Array.isArray(cachedRawEvents) && cachedRawEvents.length > 0) {
       for (const rawEv of cachedRawEvents) {
         if (!rawEv?.id || this.seenEventIds.has(rawEv.id)) continue;
         this.seenEventIds.add(rawEv.id);
-        const res = await verifyChatBlock(rawEv, derived.roomHash);
-        if (res.valid) {
-          this.blocksById.set(res.block.id, res.block);
+        if (rawEv.kind === DELETE_EVENT_KIND) {
+          const del = await verifyDeleteEvent(rawEv, derived.roomHash);
+          if (del) this.recordDeletion(del);
+        } else {
+          const res = await verifyChatBlock(rawEv, derived.roomHash);
+          if (res.valid) {
+            this.blocksById.set(res.block.id, res.block);
+          }
         }
       }
       this.recomputeChain();
@@ -216,9 +245,9 @@ export class EpisodeChatClient {
         "REQ",
         this.subId,
         {
-          kinds: [CHAT_EVENT_KIND, PRESENCE_EVENT_KIND],
+          kinds: [CHAT_EVENT_KIND, PRESENCE_EVENT_KIND, DELETE_EVENT_KIND],
           "#t": [expectedRoomHash],
-          limit: 100
+          limit: 120
         }
       ]);
       try {
@@ -307,6 +336,20 @@ export class EpisodeChatClient {
         return;
       }
 
+      if (ev.kind === DELETE_EVENT_KIND) {
+        if (this.seenEventIds.has(ev.id)) return;
+        this.seenEventIds.add(ev.id);
+
+        const del = await verifyDeleteEvent(ev, expectedRoomHash);
+        if (!del) return;
+        if (!this.room || this.room.roomHash !== expectedRoomHash) return;
+
+        this.recordDeletion(del);
+        this.persistRoomCache();
+        this.emitChange();
+        return;
+      }
+
       if (ev.kind === CHAT_EVENT_KIND) {
         // Track relay receipt even for already-seen blocks
         if (!this.eventRelayAcks.has(ev.id)) {
@@ -347,7 +390,16 @@ export class EpisodeChatClient {
 
   persistRoomCache() {
     if (!this.room) return;
-    const rawEvents = this.chainState.ordered.slice(-80).map((b) => b.rawEvent);
+    const recentBlocks = this.chainState.ordered.slice(-80);
+    const rawEvents = recentBlocks.map((b) => b.rawEvent);
+    const seenDeleteIds = new Set();
+    for (const b of recentBlocks) {
+      const del = this.deletionsByTargetId.get(b.id)?.get(b.pubkey);
+      if (del?.rawEvent && !seenDeleteIds.has(del.id)) {
+        seenDeleteIds.add(del.id);
+        rawEvents.push(del.rawEvent);
+      }
+    }
     this.onCacheEvents(this.room.roomHash, rawEvents);
   }
 
@@ -438,6 +490,56 @@ export class EpisodeChatClient {
     };
   }
 
+  async deleteMessage(targetEventId) {
+    if (!this.room) throw new Error("Aktif bir b\u00f6l\u00fcm odas\u0131 se\u00e7ili de\u011fil.");
+    if (!this.identity?.privkey || !this.identity?.pubkey) {
+      throw new Error("Kriptografik sohbet kimli\u011fi haz\u0131r de\u011fil.");
+    }
+
+    const block = this.blocksById.get(targetEventId);
+    if (!block) {
+      throw new Error("Silinecek mesaj bulunamad\u0131.");
+    }
+    if (block.pubkey !== this.identity.pubkey) {
+      throw new Error("Yaln\u0131zca kendi mesajlar\u0131n\u0131z\u0131 silebilirsiniz.");
+    }
+
+    const deleteEvent = await createDeleteEvent({
+      privkey: this.identity.privkey,
+      pubkey: this.identity.pubkey,
+      roomHash: this.room.roomHash,
+      targetEventId
+    });
+
+    const verified = await verifyDeleteEvent(deleteEvent, this.room.roomHash);
+    if (!verified) {
+      throw new Error("Silme iste\u011fi do\u011frulanamad\u0131.");
+    }
+
+    this.seenEventIds.add(deleteEvent.id);
+    this.recordDeletion(verified);
+    this.persistRoomCache();
+    this.emitChange();
+
+    const frame = JSON.stringify(["EVENT", deleteEvent]);
+    let sentCount = 0;
+    for (const { ws, status } of this.sockets.values()) {
+      if (status === "connected" && ws?.readyState === 1) {
+        try {
+          ws.send(frame);
+          sentCount++;
+        } catch {
+          // Ignore closed relay
+        }
+      }
+    }
+
+    return {
+      deleteEvent,
+      sentToRelays: sentCount
+    };
+  }
+
   closeAllSockets() {
     for (const info of this.sockets.values()) {
       if (info.reconnectTimer) clearTimeout(info.reconnectTimer);
@@ -464,6 +566,7 @@ export class EpisodeChatClient {
     this.room = null;
     this.subId = null;
     this.blocksById.clear();
+    this.deletionsByTargetId.clear();
     this.seenEventIds.clear();
     this.eventRelayAcks.clear();
     this.presenceByPubkey.clear();
