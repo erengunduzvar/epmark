@@ -37,7 +37,7 @@ Farklı web sitelerinde izlediğiniz **dizilerin hangi sezon ve bölümde kaldı
 
 ### Yöntem 1: GitHub Releases Üzerinden Kurulum (Önerilen)
 
-1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.4.1.zip`** dosyasını indirin.
+1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.4.2.zip`** dosyasını indirin.
 2. İndirdiğiniz ZIP dosyasına sağ tıklayıp **Tümünü Ayıkla (Extract All)** diyerek kalıcı bir klasöre çıkarın *(ör. `Belgeler\Epmark`)*.
    > **Not:** Eklentiyi yükledikten sonra bu klasörü silmeyin; Chrome eklentiyi bu klasörden çalıştırır.
 3. Chrome adres çubuğuna `chrome://extensions` yazıp **Enter**'a basın.

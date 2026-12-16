@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Epmark — Dizi ve Film Takip\u00e7isi",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Farkl\u0131 sitelerde izledi\u011finiz dizi b\u00f6l\u00fcmlerini ve filmleri otomatik takip eder, sonraki b\u00f6l\u00fcme ge\u00e7ince \u00f6ncekini bitirildi i\u015faretler.",
   "minimum_chrome_version": "116",
   "icons": {
