@@ -95,6 +95,23 @@
     return "";
   }
 
+  function collectHasVideoPlayer() {
+    if (document.querySelector("video")) return true;
+    const iframes = document.querySelectorAll("iframe");
+    for (const frame of iframes) {
+      if (frame.hasAttribute("allowfullscreen") || frame.hasAttribute("webkitallowfullscreen")) {
+        return true;
+      }
+      const meta = `${frame.id || ""} ${frame.className || ""} ${frame.getAttribute("src") || ""}`;
+      if (/(?:player|embed|video|stream|watch|vidmoly|ok\.ru|sibnet|moly|close|filemoon|streamtape|voe)/i.test(meta)) {
+        return true;
+      }
+    }
+    return Boolean(
+      document.querySelector('[class*="video-player" i], [class*="movie-player" i], [id*="video-player" i], [data-uia="player"]')
+    );
+  }
+
   function collectSignals() {
     const ogTitle =
       document.querySelector('meta[property="og:title"]')?.getAttribute("content") ||
@@ -102,6 +119,12 @@
       "";
     const ogSiteName =
       document.querySelector('meta[property="og:site_name"]')?.getAttribute("content") || "";
+    const ogType =
+      document.querySelector('meta[property="og:type"]')?.getAttribute("content") || "";
+    const ogImage =
+      document.querySelector('meta[property="og:image"]')?.getAttribute("content") ||
+      document.querySelector('meta[name="twitter:image"]')?.getAttribute("content") ||
+      "";
     const h1 = safeText(document.querySelector("h1"));
 
     let customSelectorText = "";
@@ -118,6 +141,9 @@
       title: document.title || "",
       ogTitle: ogTitle.trim(),
       ogSiteName: ogSiteName.trim(),
+      ogType: ogType.trim(),
+      ogImage: ogImage.trim(),
+      hasVideoPlayer: collectHasVideoPlayer(),
       h1,
       headings: collectHeadings(),
       breadcrumbs: collectBreadcrumbs(),
@@ -131,7 +157,14 @@
     return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
   }
 
-  function showShadowToast({ title, subtitle, badge, historyId = null, markPriorAction = null }) {
+  function showShadowToast({
+    title,
+    subtitle,
+    badge,
+    historyId = null,
+    markPriorAction = null,
+    completeMovieAction = null
+  }) {
     const hostId = "epmark-toast-host";
     let host = document.getElementById(hostId);
     if (!host) {
@@ -308,8 +341,9 @@
 
     let activeHistoryId = historyId;
     const hasPriorAction = Boolean(markPriorAction && markPriorAction.count > 0);
+    const hasMovieCompleteAction = Boolean(completeMovieAction && completeMovieAction.canonicalId);
 
-    if (activeHistoryId || hasPriorAction) {
+    if (activeHistoryId || hasPriorAction || hasMovieCompleteAction) {
       const actions = document.createElement("div");
       actions.className = "actions";
 
@@ -332,6 +366,38 @@
         });
         return undoBtn;
       };
+
+      if (hasMovieCompleteAction) {
+        const completeBtn = document.createElement("button");
+        completeBtn.type = "button";
+        completeBtn.className = "catchup";
+        completeBtn.textContent = "Bitirildi";
+        completeBtn.addEventListener("click", async () => {
+          completeBtn.disabled = true;
+          completeBtn.textContent = "\u0130\u015faretleniyor...";
+          try {
+            const res = await chrome.runtime.sendMessage({
+              type: "MARK_MOVIE_STATUS",
+              canonicalId: completeMovieAction.canonicalId,
+              status: "completed"
+            });
+            if (res?.ok && res.changed) {
+              subEl.textContent = "Film bitirildi olarak i\u015faretlendi.";
+              actions.replaceChildren();
+              if (res.historyId) {
+                activeHistoryId = res.historyId;
+                actions.appendChild(renderUndoBtn(res.historyId));
+              }
+              scheduleDismiss();
+            } else {
+              completeBtn.remove();
+            }
+          } catch {
+            dismiss();
+          }
+        });
+        actions.appendChild(completeBtn);
+      }
 
       if (hasPriorAction) {
         const priorBtn = document.createElement("button");
@@ -392,7 +458,7 @@
       toast.classList.add("visible");
     });
 
-    const dismissDelay = hasPriorAction ? 7200 : 4800;
+    const dismissDelay = hasPriorAction || hasMovieCompleteAction ? 7200 : 4800;
     const scheduleDismiss = () => {
       if (toastDismissTimer) clearTimeout(toastDismissTimer);
       toastDismissTimer = setTimeout(dismiss, dismissDelay);
@@ -424,31 +490,41 @@
 
       if (response?.ok && response.tracked && response.showToast && response.event) {
         const ev = response.event;
-        const curCode = formatEpCode(ev.season, ev.episode);
-        let subtitle = "Bu b\u00f6l\u00fcme ba\u015fland\u0131 olarak i\u015faretlendi.";
-        if (Array.isArray(ev.autoCompleted) && ev.autoCompleted.length > 0) {
-          const prev = ev.autoCompleted[ev.autoCompleted.length - 1];
-          const prevCode = formatEpCode(prev.season, prev.episode);
-          subtitle =
-            ev.autoCompleted.length === 1
-              ? `${prevCode} bitirildi \u2014 ${curCode} ba\u015fland\u0131`
-              : `${ev.autoCompleted.length} \u00f6nceki b\u00f6l\u00fcm bitirildi \u2014 ${curCode} ba\u015fland\u0131`;
+        if (ev.mediaType === "movie") {
+          showShadowToast({
+            title: ev.movieTitle || ev.showTitle,
+            badge: ev.year ? `Film \u00b7 ${ev.year}` : "Film",
+            subtitle: "Film izlemeye ba\u015fland\u0131 olarak i\u015faretlendi.",
+            historyId: ev.historyId,
+            completeMovieAction: { canonicalId: ev.canonicalId }
+          });
+        } else {
+          const curCode = formatEpCode(ev.season, ev.episode);
+          let subtitle = "Bu b\u00f6l\u00fcme ba\u015fland\u0131 olarak i\u015faretlendi.";
+          if (Array.isArray(ev.autoCompleted) && ev.autoCompleted.length > 0) {
+            const prev = ev.autoCompleted[ev.autoCompleted.length - 1];
+            const prevCode = formatEpCode(prev.season, prev.episode);
+            subtitle =
+              ev.autoCompleted.length === 1
+                ? `${prevCode} bitirildi \u2014 ${curCode} ba\u015fland\u0131`
+                : `${ev.autoCompleted.length} \u00f6nceki b\u00f6l\u00fcm bitirildi \u2014 ${curCode} ba\u015fland\u0131`;
+          }
+          showShadowToast({
+            title: ev.showTitle,
+            badge: curCode,
+            subtitle,
+            historyId: ev.historyId,
+            markPriorAction:
+              ev.uncompletedPriorCount > 0
+                ? {
+                    canonicalId: ev.canonicalId,
+                    season: ev.season,
+                    episode: ev.episode,
+                    count: ev.uncompletedPriorCount
+                  }
+                : null
+          });
         }
-        showShadowToast({
-          title: ev.showTitle,
-          badge: curCode,
-          subtitle,
-          historyId: ev.historyId,
-          markPriorAction:
-            ev.uncompletedPriorCount > 0
-              ? {
-                  canonicalId: ev.canonicalId,
-                  season: ev.season,
-                  episode: ev.episode,
-                  count: ev.uncompletedPriorCount
-                }
-              : null
-        });
       }
     } catch {
       // Extension context may reload during development

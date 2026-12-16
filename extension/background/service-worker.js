@@ -5,19 +5,24 @@
  */
 
 import { buildOriginPatterns, domainMatches, normalizeDomain } from "../core/normalize.js";
-import { extractEpisodeFromSignals } from "../core/parser.js";
-import { resolveCanonicalShow } from "../core/dedup.js";
+import { extractMediaFromSignals } from "../core/parser.js";
+import { resolveCanonicalMovie, resolveCanonicalShow } from "../core/dedup.js";
 import { fetchShowById, searchTvMazeForUi } from "../core/tvmaze.js";
+import { fetchMovieById, searchMoviesForUi } from "../core/movie-api.js";
 import {
   advanceToNextEpisode,
   applyEpisodeVisit,
+  applyMovieVisit,
   markEpisodeStatus,
+  markMovieStatus,
   markPreviousEpisodesCompleted,
   mergeShows,
+  rematchMovie,
   rematchShow,
   undoHistoryEntry
 } from "../core/engine.js";
 import {
+  deleteMovie,
   deleteShow,
   ensureChatProfile,
   exportBackupData,
@@ -186,7 +191,7 @@ async function handlePageScraped(signals, tabId) {
     return { tracked: false, reason: "site_not_tracked" };
   }
 
-  const detection = extractEpisodeFromSignals(signals);
+  const detection = extractMediaFromSignals(signals);
   if (!detection) {
     if (Number.isInteger(tabId)) {
       await setTabSessionDetection(tabId, {
@@ -198,6 +203,75 @@ async function handlePageScraped(signals, tabId) {
       await setTabBadge(tabId, "");
     }
     return { tracked: false, reason: "no_episode_detected" };
+  }
+
+  if (detection.mediaType === "movie") {
+    const preState = await getState();
+    const resolution = await resolveCanonicalMovie(detection.movieTitle, {
+      moviesMap: preState.movies,
+      apiCache: preState.apiCache,
+      yearHint: detection.yearHint,
+      posterUrl: detection.posterUrl || ""
+    });
+
+    const commit = await runSerialized(async () => {
+      const freshState = await getState();
+      const freshExisting =
+        freshState.movies[resolution.canonicalId] ||
+        (resolution.upgradeFromLocalId ? freshState.movies[resolution.upgradeFromLocalId] : null);
+
+      const safeResolution = {
+        ...resolution,
+        existingMovie: freshExisting || resolution.existingMovie
+      };
+
+      const result = applyMovieVisit(freshState, detection, safeResolution);
+      const patch = {
+        movies: result.movies,
+        history: result.history
+      };
+
+      if (resolution.cacheUpdate) {
+        const nextCache = { ...freshState.apiCache };
+        nextCache[resolution.cacheUpdate.key] = resolution.cacheUpdate.entry;
+        const keys = Object.keys(nextCache);
+        if (keys.length > 250) {
+          keys
+            .sort((a, b) => (nextCache[a]?.cachedAt || 0) - (nextCache[b]?.cachedAt || 0))
+            .slice(0, keys.length - 250)
+            .forEach((k) => delete nextCache[k]);
+        }
+        patch.apiCache = nextCache;
+      }
+
+      await saveStatePatch(patch);
+      return {
+        event: result.event,
+        showInPageToast: freshState.settings.showInPageToast
+      };
+    });
+
+    if (Number.isInteger(tabId)) {
+      await setTabSessionDetection(tabId, {
+        siteDomain: matchedSite.domain,
+        url: signals?.url || "",
+        detected: true,
+        mediaType: "movie",
+        canonicalId: commit.event.canonicalId,
+        movieTitle: commit.event.movieTitle,
+        year: commit.event.year,
+        status: commit.event.status,
+        checkedAt: Date.now()
+      });
+      const badgeColor = commit.event.status === "completed" ? "#1F8A5B" : "#D94E2A";
+      await setTabBadge(tabId, "FILM", badgeColor);
+    }
+
+    return {
+      tracked: true,
+      showToast: commit.showInPageToast && commit.event.changed,
+      event: commit.event
+    };
   }
 
   const preState = await getState();
@@ -249,6 +323,7 @@ async function handlePageScraped(signals, tabId) {
       siteDomain: matchedSite.domain,
       url: signals?.url || "",
       detected: true,
+      mediaType: "episode",
       canonicalId: commit.event.canonicalId,
       showTitle: commit.event.showTitle,
       season: commit.event.season,
@@ -493,6 +568,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             state: {
               sites: sitesWithPerms,
               shows: state.shows,
+              movies: state.movies,
               history: state.history,
               chatRelays: state.chatRelays,
               mutedPubkeys: state.mutedPubkeys,
@@ -588,6 +664,47 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
 
+        case "MARK_MOVIE_STATUS": {
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = markMovieStatus(state, message.canonicalId, message.status);
+            if (res.changed) {
+              await saveStatePatch({ movies: res.movies, history: res.history });
+            }
+            return res;
+          });
+          if (sender.tab?.id && updated.changed) {
+            const badgeColor = message.status === "completed" ? "#1F8A5B" : "#D94E2A";
+            await setTabBadge(sender.tab.id, "FILM", badgeColor);
+          }
+          sendResponse({ ok: true, ...updated });
+          return;
+        }
+
+        case "DELETE_MOVIE": {
+          await deleteMovie(message.canonicalId);
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case "SEARCH_MOVIES": {
+          const results = await searchMoviesForUi(message.query);
+          sendResponse({ ok: true, results });
+          return;
+        }
+
+        case "REMATCH_MOVIE": {
+          const newMeta = await fetchMovieById(Number(message.itunesId));
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = rematchMovie(state, message.oldCanonicalId, newMeta);
+            await saveStatePatch({ movies: res.movies, history: res.history });
+            return res;
+          });
+          sendResponse({ ok: true, canonicalId: updated.canonicalId, merged: updated.merged });
+          return;
+        }
+
         case "MERGE_SHOWS": {
           const updated = await runSerialized(async () => {
             const state = await getState();
@@ -622,7 +739,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const state = await getState();
             const res = undoHistoryEntry(state, message.historyId);
             if (res.undone) {
-              await saveStatePatch({ shows: res.shows, history: res.history });
+              await saveStatePatch({ shows: res.shows, movies: res.movies, history: res.history });
             }
             return res;
           });

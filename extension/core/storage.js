@@ -21,6 +21,7 @@ export const DEFAULT_STATE = {
   schemaVersion: 1,
   sites: [],
   shows: {},
+  movies: {},
   history: [],
   apiCache: {},
   chatProfile: null,
@@ -59,6 +60,7 @@ export async function getState() {
     schemaVersion: raw.schemaVersion || 1,
     sites: Array.isArray(raw.sites) ? raw.sites : [],
     shows: raw.shows && typeof raw.shows === "object" ? raw.shows : {},
+    movies: raw.movies && typeof raw.movies === "object" ? raw.movies : {},
     history: Array.isArray(raw.history) ? raw.history : [],
     apiCache: raw.apiCache && typeof raw.apiCache === "object" ? raw.apiCache : {},
     chatProfile: raw.chatProfile && typeof raw.chatProfile === "object" ? raw.chatProfile : null,
@@ -239,6 +241,15 @@ export async function deleteShow(canonicalId) {
   });
 }
 
+export async function deleteMovie(canonicalId) {
+  return runSerialized(async () => {
+    const state = await getState();
+    delete state.movies[canonicalId];
+    await saveStatePatch({ movies: state.movies });
+    return { movies: state.movies };
+  });
+}
+
 export async function updateSettings(patch) {
   return runSerialized(async () => {
     const state = await getState();
@@ -273,6 +284,7 @@ export async function exportBackupData() {
     exportedAt: new Date().toISOString(),
     sites: state.sites,
     shows: state.shows,
+    movies: state.movies,
     history: state.history,
     chatProfile: state.chatProfile,
     chatRelays: state.chatRelays,
@@ -329,6 +341,28 @@ export async function importBackupData(payload) {
       }
     }
 
+    const mergedMovies = { ...state.movies };
+    if (payload.movies && typeof payload.movies === "object") {
+      for (const [id, incomingMovie] of Object.entries(payload.movies)) {
+        if (!incomingMovie || typeof incomingMovie !== "object" || !incomingMovie.title) continue;
+        if (!mergedMovies[id]) {
+          mergedMovies[id] = incomingMovie;
+        } else {
+          const existing = mergedMovies[id];
+          const finalStatus =
+            existing.status === "completed" || incomingMovie.status === "completed"
+              ? "completed"
+              : "watching";
+          mergedMovies[id] = {
+            ...existing,
+            ...incomingMovie,
+            status: finalStatus,
+            lastWatchedAt: Math.max(existing.lastWatchedAt || 0, incomingMovie.lastWatchedAt || 0)
+          };
+        }
+      }
+    }
+
     const mergedSettings = {
       ...DEFAULT_SETTINGS,
       ...state.settings,
@@ -338,6 +372,7 @@ export async function importBackupData(payload) {
     const patch = {
       sites: Array.from(siteMap.values()),
       shows: mergedShows,
+      movies: mergedMovies,
       settings: mergedSettings
     };
 
@@ -354,7 +389,8 @@ export async function importBackupData(payload) {
 
     return {
       siteCount: patch.sites.length,
-      showCount: Object.keys(mergedShows).length
+      showCount: Object.keys(mergedShows).length,
+      movieCount: Object.keys(mergedMovies).length
     };
   });
 }
