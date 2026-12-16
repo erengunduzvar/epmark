@@ -939,7 +939,7 @@ function render() {
   else if (uiState.tab === "sites") mainChildren.push(buildSitesView(ctx));
   else mainChildren.push(buildHistoryView(ctx));
 
-  root.replaceChildren(
+  const shellNodes = [
     buildHeader(),
     buildUpdateStrip(),
     buildContextStrip(),
@@ -949,7 +949,9 @@ function render() {
       { className: `main-content ${uiState.tab === "chat" ? "is-chat-tab" : ""}` },
       ...mainChildren
     )
-  );
+  ].filter(Boolean);
+
+  root.replaceChildren(...shellNodes);
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
