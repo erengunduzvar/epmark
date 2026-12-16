@@ -1,0 +1,647 @@
+/**
+ * Epmark Manifest V3 Service Worker (ES Module).
+ * Zero persistent global state — all state lives in chrome.storage.local / session.
+ * All listeners are registered synchronously at top level.
+ */
+
+import { buildOriginPatterns, domainMatches, normalizeDomain } from "../core/normalize.js";
+import { extractEpisodeFromSignals } from "../core/parser.js";
+import { resolveCanonicalShow } from "../core/dedup.js";
+import { fetchShowById, searchTvMazeForUi } from "../core/tvmaze.js";
+import {
+  advanceToNextEpisode,
+  applyEpisodeVisit,
+  markEpisodeStatus,
+  mergeShows,
+  rematchShow,
+  undoHistoryEntry
+} from "../core/engine.js";
+import {
+  deleteShow,
+  exportBackupData,
+  getState,
+  getTabSessionDetection,
+  importBackupData,
+  removeSite,
+  runSerialized,
+  saveStatePatch,
+  setTabSessionDetection,
+  updateSettings,
+  updateSiteConfig,
+  upsertSite
+} from "../core/storage.js";
+
+const CONTENT_SCRIPT_ID = "epmark-site-tracker";
+const MENU_OPEN_SIDEPANEL = "epmark-open-sidepanel";
+const MENU_ADD_SITE = "epmark-add-site";
+
+function formatBadgeText(season, episode) {
+  const combined = `S${season}B${episode}`;
+  if (combined.length <= 4) return combined;
+  return `B${episode}`.slice(0, 4);
+}
+
+async function setTabBadge(tabId, text, color = "#D94E2A") {
+  if (!Number.isInteger(tabId)) return;
+  try {
+    await chrome.action.setBadgeText({ tabId, text });
+    if (text) {
+      await chrome.action.setBadgeBackgroundColor({ tabId, color });
+    }
+  } catch {
+    // Tab may have closed
+  }
+}
+
+async function setupContextMenus() {
+  try {
+    await chrome.contextMenus.removeAll();
+    chrome.contextMenus.create({
+      id: MENU_OPEN_SIDEPANEL,
+      title: "Epmark Yan Panelini A\u00e7",
+      contexts: ["page", "action"]
+    });
+    chrome.contextMenus.create({
+      id: MENU_ADD_SITE,
+      title: "Bu Siteyi Epmark Takibine Ekle",
+      contexts: ["page"]
+    });
+  } catch (err) {
+    console.warn("[Epmark] Context menu setup skipped:", err?.message);
+  }
+}
+
+async function syncContentScripts() {
+  try {
+    const state = await getState();
+    const matchSet = new Set();
+
+    for (const site of state.sites) {
+      if (!site.enabled) continue;
+      const patterns = buildOriginPatterns(site.domain);
+      if (patterns.length === 0) continue;
+      const granted = await chrome.permissions.contains({ origins: patterns });
+      if (granted) {
+        for (const p of patterns) matchSet.add(p);
+      }
+    }
+
+    const matches = Array.from(matchSet);
+    const existing = await chrome.scripting.getRegisteredContentScripts({
+      ids: [CONTENT_SCRIPT_ID]
+    });
+
+    if (matches.length === 0) {
+      if (existing.length > 0) {
+        await chrome.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+      }
+      return;
+    }
+
+    const scriptDef = {
+      id: CONTENT_SCRIPT_ID,
+      matches,
+      js: ["content/tracker.js"],
+      runAt: "document_idle",
+      allFrames: false,
+      persistAcrossSessions: true
+    };
+
+    if (existing.length > 0) {
+      await chrome.scripting.updateContentScripts([scriptDef]);
+    } else {
+      await chrome.scripting.registerContentScripts([scriptDef]);
+    }
+  } catch (err) {
+    console.error("[Epmark] syncContentScripts error:", err);
+  }
+}
+
+async function injectIntoTabIfPermitted(tabId, url) {
+  if (!Number.isInteger(tabId) || !url) return false;
+  const domain = normalizeDomain(url);
+  if (!domain) return false;
+
+  const patterns = buildOriginPatterns(domain);
+  const granted = await chrome.permissions.contains({ origins: patterns });
+  if (!granted) return false;
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["content/tracker.js"]
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function injectIntoMatchingOpenTabs(domain) {
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (!tab.id || !tab.url) continue;
+      if (domainMatches(tab.url, domain)) {
+        const injected = await injectIntoTabIfPermitted(tab.id, tab.url);
+        if (injected) {
+          try {
+            await chrome.tabs.sendMessage(tab.id, { type: "RESCRAPE", force: true });
+          } catch {
+            // Newly injected script scrapes on init
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Epmark] Could not inject open tabs:", err?.message);
+  }
+}
+
+async function findMatchingTrackedSite(url, sites) {
+  const host = normalizeDomain(url);
+  if (!host) return null;
+  for (const site of sites) {
+    if (site.enabled && domainMatches(host, site.domain)) {
+      return site;
+    }
+  }
+  return null;
+}
+
+async function handlePageScraped(signals, tabId) {
+  const state = await getState();
+  if (state.settings.trackingPaused) {
+    return { tracked: false, reason: "paused" };
+  }
+
+  const matchedSite = await findMatchingTrackedSite(signals?.url, state.sites);
+  if (!matchedSite) {
+    return { tracked: false, reason: "site_not_tracked" };
+  }
+
+  const detection = extractEpisodeFromSignals(signals);
+  if (!detection) {
+    if (Number.isInteger(tabId)) {
+      await setTabSessionDetection(tabId, {
+        siteDomain: matchedSite.domain,
+        url: signals?.url || "",
+        detected: false,
+        checkedAt: Date.now()
+      });
+      await setTabBadge(tabId, "");
+    }
+    return { tracked: false, reason: "no_episode_detected" };
+  }
+
+  const preState = await getState();
+  const resolution = await resolveCanonicalShow(detection.showTitle, {
+    showsMap: preState.shows,
+    apiCache: preState.apiCache,
+    yearHint: detection.yearHint
+  });
+
+  const commit = await runSerialized(async () => {
+    const freshState = await getState();
+    const freshExisting =
+      freshState.shows[resolution.canonicalId] ||
+      (resolution.upgradeFromLocalId ? freshState.shows[resolution.upgradeFromLocalId] : null);
+
+    const safeResolution = {
+      ...resolution,
+      existingShow: freshExisting || resolution.existingShow
+    };
+
+    const result = applyEpisodeVisit(freshState, detection, safeResolution);
+    const patch = {
+      shows: result.shows,
+      history: result.history
+    };
+
+    if (resolution.cacheUpdate) {
+      const nextCache = { ...freshState.apiCache };
+      nextCache[resolution.cacheUpdate.key] = resolution.cacheUpdate.entry;
+      const keys = Object.keys(nextCache);
+      if (keys.length > 250) {
+        keys
+          .sort((a, b) => (nextCache[a]?.cachedAt || 0) - (nextCache[b]?.cachedAt || 0))
+          .slice(0, keys.length - 250)
+          .forEach((k) => delete nextCache[k]);
+      }
+      patch.apiCache = nextCache;
+    }
+
+    await saveStatePatch(patch);
+    return {
+      event: result.event,
+      showInPageToast: freshState.settings.showInPageToast
+    };
+  });
+
+  if (Number.isInteger(tabId)) {
+    await setTabSessionDetection(tabId, {
+      siteDomain: matchedSite.domain,
+      url: signals?.url || "",
+      detected: true,
+      canonicalId: commit.event.canonicalId,
+      showTitle: commit.event.showTitle,
+      season: commit.event.season,
+      episode: commit.event.episode,
+      status: commit.event.status,
+      checkedAt: Date.now()
+    });
+    const badgeColor = commit.event.status === "completed" ? "#1F8A5B" : "#D94E2A";
+    await setTabBadge(tabId, formatBadgeText(commit.event.season, commit.event.episode), badgeColor);
+  }
+
+  return {
+    tracked: true,
+    showToast: commit.showInPageToast && commit.event.changed,
+    event: commit.event
+  };
+}
+
+async function finalizeAddSite(domainInput, tabId, customSelector = "") {
+  const { domain, sites } = await upsertSite(domainInput, { customSelector, enabled: true });
+  await syncContentScripts();
+
+  if (Number.isInteger(tabId)) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab?.url && domainMatches(tab.url, domain)) {
+        await injectIntoTabIfPermitted(tabId, tab.url);
+        try {
+          await chrome.tabs.sendMessage(tabId, { type: "RESCRAPE", force: true });
+        } catch {
+          // Fresh injection scrapes automatically
+        }
+      }
+    } catch {
+      // Tab may have closed
+    }
+  } else {
+    await injectIntoMatchingOpenTabs(domain);
+  }
+
+  return { domain, sites };
+}
+
+async function getActiveTabContext() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.url) {
+    return { tabId: null, url: "", domain: null, isTracked: false, hasPermission: false, detection: null };
+  }
+  const domain = normalizeDomain(tab.url);
+  if (!domain) {
+    return { tabId: tab.id, url: tab.url, domain: null, isTracked: false, hasPermission: false, detection: null };
+  }
+
+  const state = await getState();
+  const matchedSite = await findMatchingTrackedSite(tab.url, state.sites);
+  const patterns = buildOriginPatterns(domain);
+  const hasPermission = patterns.length > 0 ? await chrome.permissions.contains({ origins: patterns }) : false;
+  const detection = await getTabSessionDetection(tab.id);
+
+  return {
+    tabId: tab.id,
+    windowId: tab.windowId,
+    url: tab.url,
+    title: tab.title || "",
+    domain,
+    matchedSite,
+    isTracked: Boolean(matchedSite),
+    hasPermission,
+    detection
+  };
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  await setupContextMenus();
+  await syncContentScripts();
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  await setupContextMenus();
+  await syncContentScripts();
+});
+
+chrome.permissions.onRemoved.addListener(async () => {
+  await syncContentScripts();
+});
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await setTabSessionDetection(tabId, null);
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (!tab?.url) return;
+  if (!changeInfo.url && changeInfo.status !== "complete") return;
+
+  const state = await getState();
+  if (state.settings.trackingPaused) return;
+
+  const matchedSite = await findMatchingTrackedSite(tab.url, state.sites);
+  if (!matchedSite) {
+    await setTabBadge(tabId, "");
+    return;
+  }
+
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      type: "RESCRAPE",
+      customSelector: matchedSite.customSelector || ""
+    });
+  } catch {
+    await injectIntoTabIfPermitted(tabId, tab.url);
+  }
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === MENU_OPEN_SIDEPANEL && tab?.windowId !== undefined) {
+    const openPromise = chrome.sidePanel.open({ windowId: tab.windowId });
+    (async () => {
+      try {
+        await openPromise;
+      } catch (err) {
+        console.warn("[Epmark] Could not open side panel:", err?.message);
+      }
+    })();
+    return;
+  }
+
+  if (info.menuItemId === MENU_ADD_SITE && tab?.url) {
+    const domain = normalizeDomain(tab.url);
+    if (!domain) return;
+    const origins = buildOriginPatterns(domain);
+    const permPromise = chrome.permissions.request({ origins });
+    (async () => {
+      try {
+        const granted = await permPromise;
+        if (!granted) return;
+        await finalizeAddSite(domain, tab.id);
+        await setTabBadge(tab.id, "OK", "#1F8A5B");
+        try {
+          await chrome.tabs.sendMessage(tab.id, {
+            type: "SHOW_INFO_TOAST",
+            title: `${domain} takibe al\u0131nd\u0131`,
+            subtitle: "Bu sitedeki diziler art\u0131k otomatik kaydedilecek."
+          });
+        } catch {
+          // Content script may still be initializing
+        }
+      } catch (err) {
+        console.error("[Epmark] Context menu add site error:", err);
+      }
+    })();
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message.type !== "string") return false;
+
+  // MV3 Rule #20: invoke chrome.permissions.request synchronously before any await
+  if (message.type === "ADD_SITE_WITH_PERMISSION") {
+    const domain = normalizeDomain(message.domain);
+    if (!domain) {
+      sendResponse({ ok: false, error: "Ge\u00e7erli bir alan ad\u0131 girin (\u00f6rn. dizibox.tv)." });
+      return false;
+    }
+    const origins = buildOriginPatterns(domain);
+    const permissionPromise = chrome.permissions.request({ origins });
+
+    (async () => {
+      try {
+        const granted = await permissionPromise;
+        if (!granted) {
+          sendResponse({ ok: false, error: "Site eri\u015fim izni verilmedi." });
+          return;
+        }
+        const res = await finalizeAddSite(domain, message.tabId, message.customSelector || "");
+        sendResponse({ ok: true, ...res });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || "Site eklenemedi." });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "REQUEST_SITE_PERMISSION") {
+    const domain = normalizeDomain(message.domain);
+    if (!domain) {
+      sendResponse({ ok: false, error: "Ge\u00e7ersiz alan ad\u0131." });
+      return false;
+    }
+    const origins = buildOriginPatterns(domain);
+    const permissionPromise = chrome.permissions.request({ origins });
+
+    (async () => {
+      try {
+        const granted = await permissionPromise;
+        if (granted) {
+          await syncContentScripts();
+          await injectIntoMatchingOpenTabs(domain);
+        }
+        sendResponse({ ok: granted });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message });
+      }
+    })();
+    return true;
+  }
+
+  (async () => {
+    try {
+      switch (message.type) {
+        case "GET_SITE_CONFIG_FOR_TAB": {
+          const url = sender.tab?.url || message.url || "";
+          const state = await getState();
+          const site = await findMatchingTrackedSite(url, state.sites);
+          sendResponse({
+            ok: true,
+            tracked: Boolean(site) && !state.settings.trackingPaused,
+            customSelector: site?.customSelector || ""
+          });
+          return;
+        }
+
+        case "PAGE_SCRAPED": {
+          const tabId = sender.tab?.id;
+          const result = await handlePageScraped(message.payload, tabId);
+          sendResponse({ ok: true, ...result });
+          return;
+        }
+
+        case "GET_DASHBOARD_DATA": {
+          const [state, activeTab] = await Promise.all([getState(), getActiveTabContext()]);
+          const sitesWithPerms = await Promise.all(
+            state.sites.map(async (site) => {
+              const patterns = buildOriginPatterns(site.domain);
+              const hasPermission = patterns.length
+                ? await chrome.permissions.contains({ origins: patterns })
+                : false;
+              return { ...site, hasPermission };
+            })
+          );
+          sendResponse({
+            ok: true,
+            state: {
+              sites: sitesWithPerms,
+              shows: state.shows,
+              history: state.history,
+              settings: state.settings
+            },
+            activeTab
+          });
+          return;
+        }
+
+        case "TOGGLE_SITE": {
+          const res = await updateSiteConfig(message.domain, { enabled: Boolean(message.enabled) });
+          await syncContentScripts();
+          sendResponse({ ok: true, sites: res.sites });
+          return;
+        }
+
+        case "UPDATE_SITE_SELECTOR": {
+          const res = await updateSiteConfig(message.domain, {
+            customSelector: String(message.customSelector || "").trim()
+          });
+          sendResponse({ ok: true, sites: res.sites });
+          return;
+        }
+
+        case "REMOVE_SITE": {
+          const domain = normalizeDomain(message.domain);
+          const res = await removeSite(domain);
+          await syncContentScripts();
+          if (message.revokePermission && domain) {
+            try {
+              const patterns = buildOriginPatterns(domain);
+              await chrome.permissions.remove({ origins: patterns });
+            } catch {
+              // Ignore if already revoked
+            }
+          }
+          sendResponse({ ok: true, sites: res.sites });
+          return;
+        }
+
+        case "MARK_EPISODE_STATUS": {
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = markEpisodeStatus(
+              state,
+              message.canonicalId,
+              Number(message.season),
+              Number(message.episode),
+              message.status
+            );
+            await saveStatePatch({ shows: res.shows, history: res.history });
+            return res;
+          });
+          sendResponse({ ok: true, ...updated });
+          return;
+        }
+
+        case "ADVANCE_NEXT_EPISODE": {
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = advanceToNextEpisode(state, message.canonicalId);
+            await saveStatePatch({ shows: res.shows, history: res.history });
+            return res;
+          });
+          sendResponse({ ok: true, ...updated });
+          return;
+        }
+
+        case "DELETE_SHOW": {
+          await deleteShow(message.canonicalId);
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case "MERGE_SHOWS": {
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = mergeShows(state, message.sourceId, message.targetId);
+            await saveStatePatch({ shows: res.shows, history: res.history });
+            return res;
+          });
+          sendResponse({ ok: true, merged: updated.merged });
+          return;
+        }
+
+        case "SEARCH_TVMAZE": {
+          const results = await searchTvMazeForUi(message.query);
+          sendResponse({ ok: true, results });
+          return;
+        }
+
+        case "REMATCH_SHOW": {
+          const newMeta = await fetchShowById(Number(message.tvmazeId));
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = rematchShow(state, message.oldCanonicalId, newMeta);
+            await saveStatePatch({ shows: res.shows, history: res.history });
+            return res;
+          });
+          sendResponse({ ok: true, canonicalId: updated.canonicalId, merged: updated.merged });
+          return;
+        }
+
+        case "UNDO_HISTORY": {
+          const updated = await runSerialized(async () => {
+            const state = await getState();
+            const res = undoHistoryEntry(state, message.historyId);
+            if (res.undone) {
+              await saveStatePatch({ shows: res.shows, history: res.history });
+            }
+            return res;
+          });
+          sendResponse({ ok: true, undone: updated.undone });
+          return;
+        }
+
+        case "UPDATE_SETTINGS": {
+          const res = await updateSettings(message.patch || {});
+          sendResponse({ ok: true, settings: res.settings });
+          return;
+        }
+
+        case "EXPORT_BACKUP": {
+          const data = await exportBackupData();
+          sendResponse({ ok: true, data });
+          return;
+        }
+
+        case "IMPORT_BACKUP": {
+          const res = await importBackupData(message.data);
+          await syncContentScripts();
+          sendResponse({ ok: true, ...res });
+          return;
+        }
+
+        case "RESCRAPE_ACTIVE_TAB": {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (tab?.id && tab.url) {
+            try {
+              await chrome.tabs.sendMessage(tab.id, { type: "RESCRAPE", force: true });
+            } catch {
+              await injectIntoTabIfPermitted(tab.id, tab.url);
+            }
+          }
+          sendResponse({ ok: true });
+          return;
+        }
+
+        default:
+          sendResponse({ ok: false, error: `Unknown message type: ${message.type}` });
+      }
+    } catch (err) {
+      console.error("[Epmark] Message error:", message.type, err);
+      sendResponse({ ok: false, error: err?.message || "Beklenmeyen bir hata olu\u015ftu." });
+    }
+  })();
+
+  return true;
+});

@@ -1,0 +1,554 @@
+/**
+ * Epmark Shared UI Application Shell (drives both Popup and Side Panel).
+ */
+
+import { episodeKey, formatEpisodeCode, getShowStats } from "../core/engine.js";
+import { h, icon } from "./icons.js";
+import { openSettingsDialog } from "./dialogs.js";
+import { buildHistoryView, buildShowCard, buildSitesView, filterShows } from "./views.js";
+
+const isPopup = document.body.dataset.surface === "popup";
+
+const uiState = {
+  tab: "shows",
+  filter: "all",
+  searchQuery: "",
+  expandedShows: new Set(),
+  selectedSeasons: new Map(),
+  editingSelectorDomain: null,
+  banner: null,
+  data: {
+    sites: [],
+    shows: {},
+    history: [],
+    settings: {
+      showInPageToast: true,
+      autoCompleteGapEpisodes: false,
+      trackingPaused: false
+    }
+  },
+  activeTab: null
+};
+
+async function sendMsg(payload) {
+  const res = await chrome.runtime.sendMessage(payload);
+  if (!res?.ok) {
+    throw new Error(res?.error || "\u0130\u015flem ba\u015far\u0131s\u0131z oldu.");
+  }
+  return res;
+}
+
+function setBanner(text, tone = "info") {
+  uiState.banner = text ? { text, tone } : null;
+  render();
+}
+
+async function refreshData() {
+  try {
+    const res = await sendMsg({ type: "GET_DASHBOARD_DATA" });
+    uiState.data = res.state;
+    uiState.activeTab = res.activeTab;
+    render();
+  } catch (err) {
+    setBanner(err?.message || "Veriler y\u00fcklenemedi.", "error");
+  }
+}
+
+function getSortedShows() {
+  return Object.values(uiState.data.shows || {}).sort(
+    (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
+  );
+}
+
+function getCtx() {
+  return { uiState, sendMsg, refreshData, setBanner, render };
+}
+
+function buildHeader() {
+  const paused = Boolean(uiState.data.settings.trackingPaused);
+  const actions = [];
+
+  actions.push(
+    h(
+      "button",
+      {
+        type: "button",
+        className: "icon-btn",
+        title: paused ? "Takibi devam ettir" : "Takibi duraklat",
+        "aria-label": paused ? "Takibi devam ettir" : "Takibi duraklat",
+        "aria-pressed": String(paused),
+        onClick: async () => {
+          await sendMsg({ type: "UPDATE_SETTINGS", patch: { trackingPaused: !paused } });
+          await refreshData();
+        }
+      },
+      icon(paused ? "play" : "pause", 15)
+    )
+  );
+
+  if (isPopup && chrome.sidePanel?.open) {
+    actions.push(
+      h(
+        "button",
+        {
+          type: "button",
+          className: "icon-btn",
+          title: "Yan panelde a\u00e7",
+          "aria-label": "Yan panelde a\u00e7",
+          onClick: async () => {
+            try {
+              const winId = uiState.activeTab?.windowId;
+              if (winId !== undefined) {
+                await chrome.sidePanel.open({ windowId: winId });
+                window.close();
+              } else {
+                const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+                if (tab?.windowId !== undefined) {
+                  await chrome.sidePanel.open({ windowId: tab.windowId });
+                  window.close();
+                }
+              }
+            } catch (err) {
+              setBanner(err?.message || "Yan panel a\u00e7\u0131lamad\u0131.", "error");
+            }
+          }
+        },
+        icon("panel", 15)
+      )
+    );
+  }
+
+  actions.push(
+    h(
+      "button",
+      {
+        type: "button",
+        className: "icon-btn",
+        title: "Ayarlar ve yedekleme",
+        "aria-label": "Ayarlar ve yedekleme",
+        onClick: () => {
+          openSettingsDialog({
+            settings: uiState.data.settings,
+            onUpdateSettings: async (patch) => {
+              await sendMsg({ type: "UPDATE_SETTINGS", patch });
+              await refreshData();
+            },
+            onExport: async () => {
+              const res = await sendMsg({ type: "EXPORT_BACKUP" });
+              const blob = new Blob([JSON.stringify(res.data, null, 2)], {
+                type: "application/json"
+              });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `epmark-yedek-${new Date().toISOString().slice(0, 10)}.json`;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            },
+            onImport: async (data) => {
+              const res = await sendMsg({ type: "IMPORT_BACKUP", data });
+              await refreshData();
+              return res;
+            }
+          });
+        }
+      },
+      icon("settings", 15)
+    )
+  );
+
+  return h(
+    "header",
+    { className: "topbar" },
+    h(
+      "div",
+      { className: "brand" },
+      h("div", { className: "brand-mark" }, icon("bookmark", 15)),
+      h(
+        "div",
+        {},
+        h("h1", { className: "brand-title" }, "Epmark"),
+        h("div", { className: "brand-sub" }, "Dizi b\u00f6l\u00fcm takip\u00e7isi")
+      )
+    ),
+    h("div", { className: "topbar-actions" }, ...actions)
+  );
+}
+
+function buildContextStrip() {
+  const paused = Boolean(uiState.data.settings.trackingPaused);
+  if (paused) {
+    return h(
+      "div",
+      { className: "context-strip is-paused" },
+      h(
+        "div",
+        { className: "context-info" },
+        h("div", { className: "context-title" }, "Otomatik takip duraklat\u0131ld\u0131"),
+        h("div", { className: "context-meta" }, "Devam ettirmek i\u00e7in oynat butonuna t\u0131klay\u0131n.")
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-sm",
+          onClick: async () => {
+            await sendMsg({ type: "UPDATE_SETTINGS", patch: { trackingPaused: false } });
+            await refreshData();
+          }
+        },
+        "Devam Et"
+      )
+    );
+  }
+
+  const tab = uiState.activeTab;
+  if (!tab?.domain) return null;
+
+  if (!tab.isTracked) {
+    return h(
+      "div",
+      { className: "context-strip" },
+      h(
+        "div",
+        { className: "context-info" },
+        h("div", { className: "context-title", title: tab.domain }, tab.domain),
+        h("div", { className: "context-meta" }, "Bu site hen\u00fcz takip listesinde de\u011fil.")
+      ),
+      h(
+        "div",
+        { className: "context-actions" },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            onClick: async () => {
+              try {
+                await sendMsg({
+                  type: "ADD_SITE_WITH_PERMISSION",
+                  domain: tab.domain,
+                  tabId: tab.tabId
+                });
+                setBanner(`${tab.domain} takibe al\u0131nd\u0131.`, "success");
+                await refreshData();
+              } catch (err) {
+                setBanner(err?.message || "Site eklenemedi.", "error");
+              }
+            }
+          },
+          icon("plus", 13),
+          "Bu Siteyi Ekle"
+        )
+      )
+    );
+  }
+
+  if (!tab.hasPermission) {
+    return h(
+      "div",
+      { className: "context-strip is-paused" },
+      h(
+        "div",
+        { className: "context-info" },
+        h("div", { className: "context-title" }, `${tab.domain} i\u00e7in izin gerekli`),
+        h("div", { className: "context-meta" }, "Otomatik alg\u0131lama i\u00e7in eri\u015fim izni verin.")
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          onClick: async () => {
+            await sendMsg({ type: "REQUEST_SITE_PERMISSION", domain: tab.domain });
+            await refreshData();
+          }
+        },
+        "\u0130zin Ver"
+      )
+    );
+  }
+
+  const det = tab.detection;
+  if (det?.detected && det.canonicalId && uiState.data.shows[det.canonicalId]) {
+    const epCode = formatEpisodeCode(det.season, det.episode);
+    const liveShow = uiState.data.shows[det.canonicalId];
+    const epRecord = liveShow.episodes?.[episodeKey(det.season, det.episode)];
+    const isCompleted = epRecord?.status === "completed";
+
+    return h(
+      "div",
+      { className: "context-strip is-detected" },
+      h(
+        "div",
+        { className: "context-info" },
+        h("div", { className: "context-title", title: `${liveShow.title} \u2014 ${epCode}` }, `${liveShow.title} \u2014 ${epCode}`),
+        h(
+          "div",
+          { className: "context-meta" },
+          isCompleted ? "Bu b\u00f6l\u00fcm bitirildi olarak i\u015faretli" : "\u015eu an izleniyor (ba\u015fland\u0131)"
+        )
+      ),
+      h(
+        "div",
+        { className: "context-actions" },
+        !isCompleted
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-success btn-sm",
+                onClick: async () => {
+                  await sendMsg({
+                    type: "MARK_EPISODE_STATUS",
+                    canonicalId: det.canonicalId,
+                    season: det.season,
+                    episode: det.episode,
+                    status: "completed"
+                  });
+                  await refreshData();
+                }
+              },
+              icon("check", 13),
+              "Bitir"
+            )
+          : null
+      )
+    );
+  }
+
+  return h(
+    "div",
+    { className: "context-strip" },
+    h(
+      "div",
+      { className: "context-info" },
+      h("div", { className: "context-title" }, `${tab.domain} takip ediliyor`),
+      h("div", { className: "context-meta" }, "B\u00f6l\u00fcm sayfas\u0131 a\u00e7\u0131ld\u0131\u011f\u0131nda otomatik alg\u0131lan\u0131r.")
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-sm",
+        title: "Sayfay\u0131 yeniden tara",
+        onClick: async () => {
+          await sendMsg({ type: "RESCRAPE_ACTIVE_TAB" });
+          setTimeout(refreshData, 600);
+        }
+      },
+      icon("refresh", 13),
+      "Tara"
+    )
+  );
+}
+
+function buildTabBar() {
+  const showCount = Object.keys(uiState.data.shows || {}).length;
+  const siteCount = (uiState.data.sites || []).length;
+  const histCount = (uiState.data.history || []).length;
+
+  const tabs = [
+    { id: "shows", label: "Dizilerim", count: showCount },
+    { id: "sites", label: "Siteler", count: siteCount },
+    { id: "history", label: "Ge\u00e7mi\u015f", count: histCount }
+  ];
+
+  return h(
+    "nav",
+    { className: "tablist", role: "tablist", "aria-label": "Epmark b\u00f6l\u00fcmleri" },
+    ...tabs.map((t) =>
+      h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          className: "tab-btn",
+          "aria-selected": String(uiState.tab === t.id),
+          onClick: () => {
+            uiState.tab = t.id;
+            uiState.banner = null;
+            render();
+          }
+        },
+        t.label,
+        h("span", { className: "tab-count" }, String(t.count))
+      )
+    )
+  );
+}
+
+function renderShowsListInto(container, allShows, prefiltered) {
+  const list = prefiltered || filterShows(allShows, uiState);
+  const ctx = getCtx();
+
+  if (list.length === 0) {
+    const hasSites = (uiState.data.sites || []).length > 0;
+    const empty =
+      allShows.length === 0
+        ? h(
+            "div",
+            { className: "empty-state" },
+            h("h2", { className: "empty-title" }, "Hen\u00fcz dizi kaydedilmedi"),
+            h(
+              "p",
+              { className: "empty-text" },
+              hasSites
+                ? "Takip listenizdeki bir sitede dizi b\u00f6l\u00fcm\u00fc a\u00e7t\u0131\u011f\u0131n\u0131zda burada otomatik g\u00f6r\u00fcnecek."
+                : "\u00d6nce dizi izledi\u011finiz siteleri Siteler sekmesinden veya \u00fcstteki butondan ekleyin."
+            ),
+            !hasSites
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-primary btn-sm",
+                    onClick: () => {
+                      uiState.tab = "sites";
+                      render();
+                    }
+                  },
+                  "Site Ekle"
+                )
+              : null
+          )
+        : h(
+            "div",
+            { className: "empty-state" },
+            h("h2", { className: "empty-title" }, "Sonu\u00e7 bulunamad\u0131"),
+            h("p", { className: "empty-text" }, "Arama veya filtre kriterinizi de\u011fi\u015ftirip tekrar deneyin.")
+          );
+    container.replaceChildren(empty);
+    return;
+  }
+
+  container.replaceChildren(...list.map((show) => buildShowCard(show, allShows, ctx)));
+}
+
+function buildShowsView() {
+  const allShows = getSortedShows();
+  const visibleShows = filterShows(allShows, uiState);
+  const totalCompleted = allShows.reduce((acc, s) => acc + getShowStats(s).completedCount, 0);
+
+  const searchInput = h("input", {
+    type: "search",
+    id: "show-search",
+    name: "q",
+    className: "input",
+    placeholder: "Dizi veya site ara...",
+    value: uiState.searchQuery,
+    autocorrect: "off",
+    spellcheck: "false",
+    onInput: (e) => {
+      uiState.searchQuery = e.target.value;
+      const listContainer = document.getElementById("epmark-show-list");
+      if (listContainer) {
+        renderShowsListInto(listContainer, allShows);
+      }
+    }
+  });
+
+  const filters = [
+    { id: "all", label: "T\u00fcm\u00fc" },
+    { id: "watching", label: "\u0130zleniyor" },
+    { id: "completed", label: "Bitti" }
+  ];
+
+  const toolbar = h(
+    "div",
+    { className: "toolbar" },
+    h(
+      "search",
+      {},
+      h("label", { className: "visually-hidden", for: "show-search" }, "Dizilerde ara"),
+      h("div", { className: "search-box" }, h("span", { className: "search-icon" }, icon("search", 14)), searchInput)
+    ),
+    h(
+      "div",
+      { className: "filter-row" },
+      h(
+        "div",
+        { className: "filter-pills", role: "group", "aria-label": "Dizi filtresi" },
+        ...filters.map((f) =>
+          h(
+            "button",
+            {
+              type: "button",
+              className: "filter-pill",
+              "aria-pressed": String(uiState.filter === f.id),
+              onClick: () => {
+                uiState.filter = f.id;
+                render();
+              }
+            },
+            f.label
+          )
+        )
+      ),
+      h("span", { className: "summary-caption" }, `${totalCompleted} b\u00f6l\u00fcm bitti`)
+    )
+  );
+
+  const listEl = h("div", { id: "epmark-show-list", className: "show-list" });
+  renderShowsListInto(listEl, allShows, visibleShows);
+
+  return h("section", { "aria-label": "Takip edilen diziler" }, toolbar, listEl);
+}
+
+function render() {
+  const root = document.getElementById("app");
+  if (!root) return;
+
+  const ctx = getCtx();
+  const mainChildren = [];
+
+  if (uiState.banner) {
+    mainChildren.push(
+      h(
+        "div",
+        {
+          className: "status-banner",
+          role: "status",
+          "aria-live": "polite",
+          dataset: { tone: uiState.banner.tone }
+        },
+        h("span", {}, uiState.banner.text),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "icon-btn",
+            "aria-label": "Mesaj\u0131 kapat",
+            onClick: () => setBanner(null)
+          },
+          icon("close", 13)
+        )
+      )
+    );
+  }
+
+  if (uiState.tab === "shows") mainChildren.push(buildShowsView());
+  else if (uiState.tab === "sites") mainChildren.push(buildSitesView(ctx));
+  else mainChildren.push(buildHistoryView(ctx));
+
+  root.replaceChildren(
+    buildHeader(),
+    buildContextStrip(),
+    buildTabBar(),
+    h("main", { className: "main-content" }, ...mainChildren)
+  );
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === "local" || areaName === "session") {
+    refreshData();
+  }
+});
+
+chrome.tabs.onActivated.addListener(() => {
+  refreshData();
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+  refreshData();
+});

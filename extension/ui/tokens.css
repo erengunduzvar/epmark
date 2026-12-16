@@ -1,0 +1,87 @@
+:root {
+  color-scheme: dark;
+
+  /* Typography — Kiln voice with full Turkish (latin-ext) coverage */
+  --font-display: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --font-body: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+
+  --tracking-display: -0.015em;
+  --display-weight: 400;
+
+  /* Kiln · ember palette (OKLCH) */
+  --color-paper: oklch(13% 0.012 40);
+  --color-paper-2: oklch(17.5% 0.016 40);
+  --color-paper-3: oklch(22% 0.018 40);
+  --color-paper-4: oklch(26% 0.02 40);
+
+  --color-ink: oklch(94% 0.02 80);
+  --color-ink-2: oklch(84% 0.025 70);
+  --color-muted: oklch(72% 0.025 60);
+
+  --color-rule: oklch(96% 0.01 80 / 0.12);
+  --color-rule-strong: oklch(96% 0.01 80 / 0.24);
+  --color-inset-ring: oklch(96% 0.01 80 / 0.08);
+
+  --color-accent: oklch(70% 0.2 45);
+  --color-accent-hover: oklch(75% 0.19 48);
+  --color-accent-soft: oklch(23% 0.055 38);
+  --color-accent-ink: oklch(14% 0.02 40);
+  --color-focus: oklch(76% 0.19 56);
+
+  /* Kiln heat ramp (used strictly for progress indicators) */
+  --heat-2: oklch(46% 0.16 28);
+  --heat-4: oklch(74% 0.19 54);
+  --heat-5: oklch(86% 0.13 76);
+
+  /* Semantic roles tuned for dark smoked ground (>= 4.5:1 contrast) */
+  --color-success: oklch(78% 0.12 155);
+  --color-success-soft: oklch(21% 0.04 155);
+  --color-success-border: oklch(44% 0.09 155);
+
+  --color-danger: oklch(76% 0.14 25);
+  --color-danger-soft: oklch(22% 0.055 25);
+  --color-danger-border: oklch(46% 0.12 25);
+
+  --color-warning: oklch(84% 0.13 78);
+  --color-warning-soft: oklch(22% 0.045 70);
+  --color-warning-border: oklch(48% 0.09 72);
+
+  --color-backdrop: oklch(7% 0.01 40 / 0.72);
+  --color-selection: oklch(70% 0.2 45 / 0.32);
+
+  /* Spacing scale */
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 36px;
+
+  /* Radii & rules */
+  --radius-sm: 8px;
+  --radius-well: 14px;
+  --radius-dialog: 18px;
+  --radius-pill: 999px;
+  --rule-hair: 1px;
+
+  /* Depth */
+  --shadow-dialog: 0 28px 64px -20px oklch(4% 0.01 40 / 0.75);
+
+  /* Motion */
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+  --dur-long: 360ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html {
+  accent-color: var(--color-accent);
+  scrollbar-color: var(--color-rule-strong) transparent;
+}
+
+::selection {
+  background-color: var(--color-selection);
+  color: var(--color-ink);
+}
