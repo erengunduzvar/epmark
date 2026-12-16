@@ -11,6 +11,7 @@ import {
 import { h, icon } from "./icons.js";
 import { openSettingsDialog } from "./dialogs.js";
 import { buildHistoryView, buildShowCard, buildSitesView, filterShows } from "./views.js";
+import { ChatController } from "./chat-view.js";
 
 const isPopup = document.body.dataset.surface === "popup";
 
@@ -27,6 +28,7 @@ const uiState = {
     sites: [],
     shows: {},
     history: [],
+    chatRelays: [],
     settings: {
       showInPageToast: true,
       autoCompleteGapEpisodes: false,
@@ -50,11 +52,52 @@ function setBanner(text, tone = "info") {
   render();
 }
 
+const chatController = new ChatController({
+  sendMsg,
+  getShows: () => uiState.data.shows || {},
+  getActiveTab: () => uiState.activeTab,
+  setBanner,
+  isPopup
+});
+
+function openChatFor(canonicalId, showTitle, season, episode) {
+  chatController.target = {
+    canonicalId,
+    showTitle,
+    season: Number(season) || 1,
+    episode: Number(episode) || 1
+  };
+  uiState.tab = "chat";
+  uiState.banner = null;
+  render();
+}
+
 async function refreshData() {
   try {
     const res = await sendMsg({ type: "GET_DASHBOARD_DATA" });
+    const prevDet = uiState.activeTab?.detection;
     uiState.data = res.state;
     uiState.activeTab = res.activeTab;
+
+    // If user is on the Chat tab and navigated to a new episode on the active tab,
+    // automatically switch the chat room to the newly started episode!
+    const nextDet = res.activeTab?.detection;
+    if (
+      uiState.tab === "chat" &&
+      nextDet?.detected &&
+      nextDet.canonicalId &&
+      (prevDet?.canonicalId !== nextDet.canonicalId ||
+        prevDet?.season !== nextDet.season ||
+        prevDet?.episode !== nextDet.episode)
+    ) {
+      chatController.target = {
+        canonicalId: nextDet.canonicalId,
+        showTitle: nextDet.showTitle || res.state.shows?.[nextDet.canonicalId]?.title || "",
+        season: nextDet.season,
+        episode: nextDet.episode
+      };
+    }
+
     render();
   } catch (err) {
     setBanner(err?.message || "Veriler y\u00fcklenemedi.", "error");
@@ -68,7 +111,7 @@ function getSortedShows() {
 }
 
 function getCtx() {
-  return { uiState, sendMsg, refreshData, setBanner, render };
+  return { uiState, sendMsg, refreshData, setBanner, render, openChatFor };
 }
 
 function buildHeader() {
@@ -100,7 +143,7 @@ function buildHeader() {
         {
           type: "button",
           className: "icon-btn",
-          title: "Yan panelde a\u00e7",
+          title: "Yan panelde a\u00e7 (izlerken sohbet i\u00e7in ideal)",
           "aria-label": "Yan panelde a\u00e7",
           onClick: async () => {
             try {
@@ -136,9 +179,18 @@ function buildHeader() {
         onClick: () => {
           openSettingsDialog({
             settings: uiState.data.settings,
+            relays: uiState.data.chatRelays || [],
             onUpdateSettings: async (patch) => {
               await sendMsg({ type: "UPDATE_SETTINGS", patch });
               await refreshData();
+            },
+            onUpdateRelays: async (relayList) => {
+              const res = await sendMsg({ type: "UPDATE_CHAT_RELAYS", relays: relayList });
+              if (chatController.client) {
+                chatController.client.setRelays(res.relays);
+              }
+              await refreshData();
+              return res.relays;
             },
             onExport: async () => {
               const res = await sendMsg({ type: "EXPORT_BACKUP" });
@@ -290,7 +342,11 @@ function buildContextStrip() {
       h(
         "div",
         { className: "context-info" },
-        h("div", { className: "context-title", title: `${liveShow.title} \u2014 ${epCode}` }, `${liveShow.title} \u2014 ${epCode}`),
+        h(
+          "div",
+          { className: "context-title", title: `${liveShow.title} \u2014 ${epCode}` },
+          `${liveShow.title} \u2014 ${epCode}`
+        ),
         h(
           "div",
           { className: "context-meta" },
@@ -300,6 +356,19 @@ function buildContextStrip() {
       h(
         "div",
         { className: "context-actions" },
+        uiState.tab !== "chat"
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm",
+                title: `${epCode} merkeziyetsiz b\u00f6l\u00fcm sohbetine kat\u0131l`,
+                onClick: () => openChatFor(det.canonicalId, liveShow.title, det.season, det.episode)
+              },
+              icon("chat", 13),
+              "Sohbet"
+            )
+          : null,
         priorCount > 0
           ? h(
               "button",
@@ -382,6 +451,7 @@ function buildTabBar() {
 
   const tabs = [
     { id: "shows", label: "Dizilerim", count: showCount },
+    { id: "chat", label: "Sohbet", count: null },
     { id: "sites", label: "Siteler", count: siteCount },
     { id: "history", label: "Ge\u00e7mi\u015f", count: histCount }
   ];
@@ -398,13 +468,19 @@ function buildTabBar() {
           className: "tab-btn",
           "aria-selected": String(uiState.tab === t.id),
           onClick: () => {
+            if (uiState.tab === "chat" && t.id !== "chat") {
+              chatController.disconnect();
+            }
+            if (t.id === "chat" && !chatController.target) {
+              chatController.target = chatController.pickDefaultTarget();
+            }
             uiState.tab = t.id;
             uiState.banner = null;
             render();
           }
         },
         t.label,
-        h("span", { className: "tab-count" }, String(t.count))
+        t.count !== null ? h("span", { className: "tab-count" }, String(t.count)) : null
       )
     )
   );
@@ -560,6 +636,7 @@ function render() {
   }
 
   if (uiState.tab === "shows") mainChildren.push(buildShowsView());
+  else if (uiState.tab === "chat") mainChildren.push(chatController.buildView(render));
   else if (uiState.tab === "sites") mainChildren.push(buildSitesView(ctx));
   else mainChildren.push(buildHistoryView(ctx));
 
@@ -567,18 +644,33 @@ function render() {
     buildHeader(),
     buildContextStrip(),
     buildTabBar(),
-    h("main", { className: "main-content" }, ...mainChildren)
+    h(
+      "main",
+      { className: `main-content ${uiState.tab === "chat" ? "is-chat-tab" : ""}` },
+      ...mainChildren
+    )
   );
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === "local" || areaName === "session") {
+  if (areaName === "local") {
+    const keys = Object.keys(changes);
+    // Do not wipe focused chat composer when only room message cache persisted!
+    if (uiState.tab === "chat" && keys.length === 1 && keys[0] === "chatCache") {
+      return;
+    }
+    refreshData();
+  } else if (areaName === "session") {
     refreshData();
   }
 });
 
 chrome.tabs.onActivated.addListener(() => {
   refreshData();
+});
+
+window.addEventListener("pagehide", () => {
+  chatController.disconnect();
 });
 
 document.addEventListener("DOMContentLoaded", () => {

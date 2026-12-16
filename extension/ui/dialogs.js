@@ -87,7 +87,7 @@ export function openConfirmDeleteDialog(showTitle) {
   });
 }
 
-export function openSettingsDialog({ settings, onUpdateSettings, onExport, onImport }) {
+export function openSettingsDialog({ settings, relays = [], onUpdateSettings, onUpdateRelays, onExport, onImport }) {
   const toastCheck = h("input", {
     type: "checkbox",
     id: "set-toast",
@@ -188,6 +188,33 @@ export function openSettingsDialog({ settings, onUpdateSettings, onExport, onImp
     h(
       "div",
       { style: "padding-top:10px;display:flex;flex-direction:column;gap:8px;" },
+      h("label", { className: "setting-title", for: "epmark-relays-input" }, "Nostr R\u00f6le A\u011f\u0131 (her sat\u0131ra bir wss://)"),
+      (() => {
+        const relayBox = h("textarea", {
+          id: "epmark-relays-input",
+          className: "input",
+          rows: "3",
+          style: "font-family:var(--font-mono);font-size:11.5px;resize:vertical;",
+          spellcheck: "false"
+        }, (relays || []).join("\n"));
+        const saveRelayBtn = h(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-sm",
+            style: "align-self:flex-start;",
+            onClick: async () => {
+              if (!onUpdateRelays) return;
+              const list = relayBox.value.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+              const saved = await onUpdateRelays(list);
+              relayBox.value = saved.join("\n");
+              importStatus.textContent = `${saved.length} Nostr r\u00f6lesi kaydedildi.`;
+            }
+          },
+          "R\u00f6leleri Kaydet"
+        );
+        return h("div", { style: "display:flex;flex-direction:column;gap:6px;padding-bottom:8px;border-bottom:var(--rule-hair) solid var(--color-rule);" }, relayBox, saveRelayBtn);
+      })(),
       h("div", { className: "setting-title" }, "Yedekleme (JSON)"),
       h(
         "div",

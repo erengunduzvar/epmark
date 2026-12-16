@@ -17,6 +17,10 @@ const ICON_PATHS = {
   external: '<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M6.5 4H4a1.5 1.5 0 0 0-1.5 1.5v6.5A1.5 1.5 0 0 0 4 13.5h6.5A1.5 1.5 0 0 0 12 12V9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   chevron: '<path d="m4.5 6.2 3.5 3.6 3.5-3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   undo: '<path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7M4.5 6.5 7 4M4.5 6.5 7 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  chat: '<path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 12 10.5H6.6L3.3 13.3a.5.5 0 0 1-.8-.4V3.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>',
+  shield: '<path d="M8 1.8 13 3.7v4.1c0 3.1-2.1 5.4-5 6.4-2.9-1-5-3.3-5-6.4V3.7L8 1.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/><path d="m5.8 8 1.5 1.5 3-3.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  send: '<path d="M13.8 2.2 7.2 8.8M13.8 2.2l-4.2 11.6-2.4-5-5-2.4 11.6-4.2Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  chain: '<path d="M6.6 9.4 9.4 6.6M5.2 11.5l-1.1 1.1a2.2 2.2 0 1 1-3.1-3.1l1.8-1.8a2.2 2.2 0 0 1 3.1 0M10.8 4.5l1.1-1.1a2.2 2.2 0 1 1 3.1 3.1l-1.8 1.8a2.2 2.2 0 0 1-3.1 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>',
   close: '<path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>'
 };
 

@@ -184,6 +184,19 @@ export function buildShowCard(show, allShows, ctx) {
       icon("plus", 13),
       "Sonraki"
     ),
+    cur && ctx.openChatFor
+      ? h(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-sm",
+            title: `${formatEpisodeCode(cur.season, cur.episode)} b\u00f6l\u00fcm sohbetini a\u00e7`,
+            onClick: () => ctx.openChatFor(show.canonicalId, show.title, cur.season, cur.episode)
+          },
+          icon("chat", 13),
+          "Sohbet"
+        )
+      : null,
     h(
       "button",
       {
