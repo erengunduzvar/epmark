@@ -32,7 +32,7 @@ Farklı web sitelerinde izlediğiniz dizilerin hangi sezon ve bölümde kaldığ
 
 ### Yöntem 1: GitHub Releases Üzerinden Kurulum (Önerilen)
 
-1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.1.0.zip`** dosyasını indirin.
+1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.2.0.zip`** dosyasını indirin.
 2. İndirdiğiniz ZIP dosyasına sağ tıklayıp **Tümünü Ayıkla (Extract All)** diyerek kalıcı bir klasöre çıkarın *(ör. `Belgeler\Epmark`)*.
    > **Not:** Eklentiyi yükledikten sonra bu klasörü silmeyin; Chrome eklentiyi bu klasörden çalıştırır.
 3. Chrome adres çubuğuna `chrome://extensions` yazıp **Enter**'a basın.
@@ -87,4 +87,5 @@ npm run check
 - **Sıfır Sunucu / Sıfır Üyelik:** Epmark kendi içinde `secp256k1` (BIP-340 Schnorr) kriptografik anahtar çifti üretir ve doğrudan açık, ücretsiz **Nostr** rölelerine (`wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`) bağlanır.
 - **Site Bağımsız Ortak Bölüm Odası:** Oda kimliği `SHA-256("epmark:v1:room:" + canonicalId + ":S" + season + ":E" + episode)` ile türetilir. Farklı sitelerden aynı dizinin aynı bölümünü izleyen tarayıcılar hangi sitede olduklarını karşı tarafa sızdırmadan aynı odada buluşur.
 - **İmzalı Hash-Chain + Proof-of-Work:** Her mesaj bir önceki bloğun `prevHash` kimliğine bağlanır, 8-bit SHA-256 Proof-of-Work ile spam'e karşı korunur ve yazarın özel anahtarıyla imzalanır. Gelen her blok tarayıcıda kriptografik olarak doğrulanır.
-- **Hem Canlı Hem Kalıcı:** Anlık izleyiciler geçici (ephemeral `kind: 28642`) varlık sinyalleriyle canlı görünür; bölüm yorumları ise kalıcı bloklar (`kind: 8642`) olarak rölelerde saklandığından daha önce o bölümü izleyenlerin bıraktığı mesajlar da okunabilir. Spoiler bulanıklaştırma ve anahtar sessize alma desteklenir.
+- **Hem Canlı Hem Kalıcı:** Anlık izleyiciler geçici (ephemeral `kind: 28642`) varlık sinyalleriyle canlı görünür; bölüm yorumları ise kalıcı bloklar (`kind: 8642`) olarak rölelerde saklandığından daha önce o bölümü izleyenlerin bıraktığı mesajlar da okunabilir.
+- **Moderasyon & Gizlilik Kontrolleri:** Spoiler bulanıklaştırma, kendi mesajlarını **NIP-09 (`kind: 5`)** ile silme, tek tıkla kullanıcı engelleme / engel kaldırma ve sohbeti tamamen sessize alma (röle bağlantılarını kapatma) desteklenir.

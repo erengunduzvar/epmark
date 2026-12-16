@@ -1,6 +1,6 @@
 {
   "name": "epmark",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Chrome extension to automatically track TV series and episode progress across multiple streaming sites with free TVMaze metadata and canonical deduplication.",
