@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   showInPageToast: true,
   autoCompleteGapEpisodes: false,
   autoMarkPriorEpisodes: false,
+  chatMuted: false,
   trackingPaused: false
 };
 
@@ -25,6 +26,7 @@ export const DEFAULT_STATE = {
   chatProfile: null,
   chatRelays: [...DEFAULT_NOSTR_RELAYS],
   mutedPubkeys: [],
+  blockedUsers: {},
   chatCache: {},
   settings: { ...DEFAULT_SETTINGS }
 };
@@ -65,6 +67,7 @@ export async function getState() {
         ? raw.chatRelays
         : [...DEFAULT_NOSTR_RELAYS],
     mutedPubkeys: Array.isArray(raw.mutedPubkeys) ? raw.mutedPubkeys : [],
+    blockedUsers: raw.blockedUsers && typeof raw.blockedUsers === "object" ? raw.blockedUsers : {},
     chatCache: raw.chatCache && typeof raw.chatCache === "object" ? raw.chatCache : {},
     settings: { ...DEFAULT_SETTINGS, ...(raw.settings || {}) }
   };
@@ -130,18 +133,29 @@ export async function updateChatRelays(relaysList) {
   });
 }
 
-export async function toggleMutePubkey(pubkey) {
+export async function toggleMutePubkey(pubkey, nick = "") {
   const clean = String(pubkey || "").trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(clean)) return [];
+  if (!/^[0-9a-f]{64}$/.test(clean)) return { mutedPubkeys: [], blockedUsers: {}, blocked: false };
 
   return runSerialized(async () => {
     const state = await getState();
     const set = new Set(state.mutedPubkeys);
-    if (set.has(clean)) set.delete(clean);
-    else set.add(clean);
+    const blockedUsers = { ...(state.blockedUsers || {}) };
+    let blocked = false;
+    if (set.has(clean)) {
+      set.delete(clean);
+      delete blockedUsers[clean];
+    } else {
+      set.add(clean);
+      blocked = true;
+      blockedUsers[clean] = {
+        nick: String(nick || "").trim().slice(0, MAX_NICK_LENGTH) || defaultNickFromPubkey(clean),
+        blockedAt: Date.now()
+      };
+    }
     const mutedPubkeys = Array.from(set);
-    await saveStatePatch({ mutedPubkeys });
-    return mutedPubkeys;
+    await saveStatePatch({ mutedPubkeys, blockedUsers });
+    return { mutedPubkeys, blockedUsers, blocked };
   });
 }
 
@@ -152,7 +166,7 @@ export async function saveChatRoomCache(roomHash, rawEvents) {
     const nextCache = { ...state.chatCache };
     nextCache[roomHash] = {
       updatedAt: Date.now(),
-      events: rawEvents.slice(-80)
+      events: rawEvents.slice(-120)
     };
     const keys = Object.keys(nextCache);
     if (keys.length > 25) {
@@ -263,6 +277,7 @@ export async function exportBackupData() {
     chatProfile: state.chatProfile,
     chatRelays: state.chatRelays,
     mutedPubkeys: state.mutedPubkeys,
+    blockedUsers: state.blockedUsers,
     settings: state.settings
   };
 }

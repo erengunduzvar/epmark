@@ -495,6 +495,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               shows: state.shows,
               history: state.history,
               chatRelays: state.chatRelays,
+              mutedPubkeys: state.mutedPubkeys,
+              blockedUsers: state.blockedUsers,
               settings: state.settings
             },
             activeTab
@@ -658,6 +660,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             identity,
             relays: state.chatRelays,
             mutedPubkeys: state.mutedPubkeys,
+            blockedUsers: state.blockedUsers,
             cachedEvents
           });
           return;
@@ -676,8 +679,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case "TOGGLE_MUTE_PUBKEY": {
-          const mutedPubkeys = await toggleMutePubkey(message.pubkey);
-          sendResponse({ ok: true, mutedPubkeys });
+          const res = await toggleMutePubkey(message.pubkey, message.nick || "");
+          sendResponse({
+            ok: true,
+            mutedPubkeys: res.mutedPubkeys,
+            blockedUsers: res.blockedUsers,
+            blocked: res.blocked
+          });
           return;
         }
 
