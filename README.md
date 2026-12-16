@@ -1,6 +1,6 @@
-# Epmark — Dizi Bölüm Takipçisi
+# Epmark — Dizi ve Film Takipçisi
 
-Farklı web sitelerinde izlediğiniz dizilerin hangi sezon ve bölümde kaldığını otomatik olarak takip eden **Manifest V3** Chrome eklentisi.
+Farklı web sitelerinde izlediğiniz **dizilerin hangi sezon ve bölümde kaldığını** ve **filmlerin izleme durumunu** otomatik olarak takip eden **Manifest V3** Chrome eklentisi.
 
 [![Release](https://img.shields.io/github/v/release/erengunduzvar/epmark?label=S%C3%BCr%C3%BCm&color=blue)](https://github.com/erengunduzvar/epmark/releases/latest)
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
@@ -20,6 +20,10 @@ Farklı web sitelerinde izlediğiniz dizilerin hangi sezon ve bölümde kaldığ
   - API anahtarı gerektirmeyen ücretsiz **TVMaze API** üzerinden dizinin tekil kimliğini, alternatif adlarını (AKA — örn. *La Casa de Papel* / *Money Heist*, *Shingeki no Kyojin* / *Attack on Titan*) ve bölüm kataloğunu çeker.
   - Aynı diziyi farklı sitelerde farklı isim formatlarıyla izleseniz bile tek bir kayıt altında birleştirir.
   - Anime veya sezonsuz numaralandırmalarda (örn. `28. Bölüm`) TVMaze kataloğu üzerinden gerçek sezon/bölüme (`S02E03`) otomatik eşleme yapar.
+- **Otomatik Film Takibi & Ücretsiz iTunes API:**
+  - JSON-LD (`Movie`), `/film/` adres kalıpları ve sayfa sinyallerinden filmleri algılar; çok bölümlü filmlerde (örn. *Harry Potter: Bölüm 1*) yanlışlıkla dizi bölümü sanılmasını önler.
+  - API anahtarı gerektirmeyen ücretsiz **iTunes Search API** üzerinden poster, çıkış yılı, süre ve tekil kimlik eşleştirmesi yaparak farklı sitelerdeki aynı filmi tek kayıtta birleştirir.
+  - Film sohbet odaları, izleniyor/izlendi durum geçişi, iTunes yeniden eşleştirme ve geri alma desteği sunar.
 - **Öncekileri İzlenmiş Say (Ortadan Başlama):** Takip etmeyi unuttuğunuz bir diziyi ortasından açtığınızda (örn. `S03E05`), sayfa içi bildirimden veya panelden tek tıkla önceki tüm bölümleri bitirildi sayabilir, bölüm matrisinde **Buraya Kadar Bitir** / `Shift + Tıkla` kullanabilir veya Ayarlar'dan tam otomatik hale getirebilirsiniz (hepsi tek tıkla geri alınabilir).
 - **Popup + Kalıcı Yan Panel (Side Panel):** Hızlı kontrol için araç çubuğu açılır penceresi ve izlerken açık tutabileceğiniz Chrome Yan Paneli.
 - **Geri Al, Manuel Düzenleme & Yedekleme:** Sayfa içi bildirimden veya Geçmiş sekmesinden tek tıkla geri alma, sezon/bölüm matrisinden elle işaretleme, TVMaze yeniden eşleştirme, dizi birleştirme ve JSON dışa/içe aktarma.
@@ -32,7 +36,7 @@ Farklı web sitelerinde izlediğiniz dizilerin hangi sezon ve bölümde kaldığ
 
 ### Yöntem 1: GitHub Releases Üzerinden Kurulum (Önerilen)
 
-1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.2.0.zip`** dosyasını indirin.
+1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.3.0.zip`** dosyasını indirin.
 2. İndirdiğiniz ZIP dosyasına sağ tıklayıp **Tümünü Ayıkla (Extract All)** diyerek kalıcı bir klasöre çıkarın *(ör. `Belgeler\Epmark`)*.
    > **Not:** Eklentiyi yükledikten sonra bu klasörü silmeyin; Chrome eklentiyi bu klasörden çalıştırır.
 3. Chrome adres çubuğuna `chrome://extensions` yazıp **Enter**'a basın.
@@ -63,7 +67,7 @@ Ardından `chrome://extensions` → **Geliştirici modu** → **Paketlenmemiş �
 ## Gizlilik ve İzinler
 
 - Tüm izleme geçmişiniz ve ayarlarınız yalnızca kendi tarayıcınızda (`chrome.storage.local`) saklanır; harici bir sunucuya veya üçüncü taraf analitik servisine gönderilmez.
-- Dizi bilgilerini eşleştirmek için yalnızca herkese açık ve ücretsiz **TVMaze API** (`api.tvmaze.com`) sorgulanır.
+- Dizi ve film bilgilerini eşleştirmek için yalnızca herkese açık ve ücretsiz **TVMaze API** (`api.tvmaze.com`) ve **iTunes Search API** (`itunes.apple.com`) sorgulanır.
 - Site erişim izinleri (`optional_host_permissions`) yalnızca sizin eklediğiniz siteler için istenir.
 
 ---
