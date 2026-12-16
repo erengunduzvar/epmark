@@ -25,6 +25,7 @@ Farklı web sitelerinde izlediğiniz **dizilerin hangi sezon ve bölümde kaldı
   - API anahtarı gerektirmeyen ücretsiz **iTunes Search API** üzerinden poster, çıkış yılı, süre ve tekil kimlik eşleştirmesi yaparak farklı sitelerdeki aynı filmi tek kayıtta birleştirir.
   - Film sohbet odaları, izleniyor/izlendi durum geçişi, iTunes yeniden eşleştirme ve geri alma desteği sunar.
 - **Öncekileri İzlenmiş Say (Ortadan Başlama):** Takip etmeyi unuttuğunuz bir diziyi ortasından açtığınızda (örn. `S03E05`), sayfa içi bildirimden veya panelden tek tıkla önceki tüm bölümleri bitirildi sayabilir, bölüm matrisinde **Buraya Kadar Bitir** / `Shift + Tıkla` kullanabilir veya Ayarlar'dan tam otomatik hale getirebilirsiniz (hepsi tek tıkla geri alınabilir).
+- **Otomatik Güncelleme Kontrolü:** Cihazdaki sürümü GitHub Releases ile otomatik karşılaştırır; yeni sürüm çıktığında üst şeritte ve Ayarlar penceresinde tek tıkla **Güncelle** butonu gösterir.
 - **Popup + Kalıcı Yan Panel (Side Panel):** Hızlı kontrol için araç çubuğu açılır penceresi ve izlerken açık tutabileceğiniz Chrome Yan Paneli.
 - **Geri Al, Manuel Düzenleme & Yedekleme:** Sayfa içi bildirimden veya Geçmiş sekmesinden tek tıkla geri alma, sezon/bölüm matrisinden elle işaretleme, TVMaze yeniden eşleştirme, dizi birleştirme ve JSON dışa/içe aktarma.
 
@@ -36,7 +37,7 @@ Farklı web sitelerinde izlediğiniz **dizilerin hangi sezon ve bölümde kaldı
 
 ### Yöntem 1: GitHub Releases Üzerinden Kurulum (Önerilen)
 
-1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.3.1.zip`** dosyasını indirin.
+1. [**Son Sürüm (Releases)**](https://github.com/erengunduzvar/epmark/releases/latest) sayfasına gidin ve **`epmark-v1.4.0.zip`** dosyasını indirin.
 2. İndirdiğiniz ZIP dosyasına sağ tıklayıp **Tümünü Ayıkla (Extract All)** diyerek kalıcı bir klasöre çıkarın *(ör. `Belgeler\Epmark`)*.
    > **Not:** Eklentiyi yükledikten sonra bu klasörü silmeyin; Chrome eklentiyi bu klasörden çalıştırır.
 3. Chrome adres çubuğuna `chrome://extensions` yazıp **Enter**'a basın.
