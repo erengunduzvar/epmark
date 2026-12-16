@@ -81,3 +81,10 @@ npm run check
 | `npm run validate` | Manifest V3, PNG ikon boyutları, CSP uyumluluğu ve sözdizimi kontrollerini çalıştırır. |
 | `npm test` | Türkçe/İngilizce/Anime/SPA ayrıştırıcısı, TVMaze eşleme, çift kayıt önleme ve durum makinesi testlerini çalıştırır. |
 | `npm run icons` | `extension/icons/` altındaki 16, 32, 48 ve 128 px PNG ikonlarını yeniden üretir. |
+
+## Merkeziyetsiz Blok Zinciri + Nostr Bölüm Sohbeti
+
+- **Sıfır Sunucu / Sıfır Üyelik:** Epmark kendi içinde `secp256k1` (BIP-340 Schnorr) kriptografik anahtar çifti üretir ve doğrudan açık, ücretsiz **Nostr** rölelerine (`wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`) bağlanır.
+- **Site Bağımsız Ortak Bölüm Odası:** Oda kimliği `SHA-256("epmark:v1:room:" + canonicalId + ":S" + season + ":E" + episode)` ile türetilir. Farklı sitelerden aynı dizinin aynı bölümünü izleyen tarayıcılar hangi sitede olduklarını karşı tarafa sızdırmadan aynı odada buluşur.
+- **İmzalı Hash-Chain + Proof-of-Work:** Her mesaj bir önceki bloğun `prevHash` kimliğine bağlanır, 8-bit SHA-256 Proof-of-Work ile spam'e karşı korunur ve yazarın özel anahtarıyla imzalanır. Gelen her blok tarayıcıda kriptografik olarak doğrulanır.
+- **Hem Canlı Hem Kalıcı:** Anlık izleyiciler geçici (ephemeral `kind: 28642`) varlık sinyalleriyle canlı görünür; bölüm yorumları ise kalıcı bloklar (`kind: 8642`) olarak rölelerde saklandığından daha önce o bölümü izleyenlerin bıraktığı mesajlar da okunabilir. Spoiler bulanıklaştırma ve anahtar sessize alma desteklenir.
